@@ -91,7 +91,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
     # while he goes down.
     FALL = (0.45, 0.35)
     # Log-odds of an even tackle attempt succeeding.
-    TACKLE_BASE = 2.4
+    TACKLE_BASE = 2.8
 
     def __init__(
         self,
@@ -163,6 +163,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
         self.read_started = None
         self.throw_decided_at: float | None = None
         self.throw_target: int | None = None
+        self.window_err: dict[int, float] = {}
         self.under_pressure = False
 
         self.replay = Replay(
@@ -375,6 +376,11 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
             return self._decide_bite(i)
         if self.phase == "air" and self._breaks_on_ball(i):
             return self.ball.end, 1.0
+        if self.phase == "air" and self._rallies(i):
+            # Too far to play the ball: rally to where it's going, a step
+            # downfield of it so he meets the catch rather than chases it.
+            end = self.ball.end
+            return end + np.array([2.0 * np.sign(self.pos[i][0] - end[0]), 0.0]), 1.0
         if i in self.man:
             return self._decide_man(i)
         if i in self.zones:
@@ -567,6 +573,14 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
         need = max(0.0, _dist(self.pos[i], b.end) - 1.0) / self.top_speed[i]
         return need <= remaining + 0.6
 
+    def _rallies(self, i: int) -> bool:
+        b = self.ball
+        if b is None or b.throwaway or b.target < 0:
+            return False
+        if self.t < b.launch_t + self.players[i].reaction_delay:
+            return False
+        return _dist(self.pos[i], b.end) < 25.0
+
     def _decide_run_phase(self, i: int) -> tuple[np.ndarray, float]:
         c = self.carrier
         if i == c:
@@ -747,7 +761,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
                 for h, h_r in self.helpers.items()
             ):
                 block *= 1.3
-            drift = 0.42 + (rush - block) * 0.012
+            drift = 0.5 + (rush - block) * 0.012
             m = self.meter[r] + drift * DT + 0.45 * math.sqrt(DT) * self.rng.normal()
             m = max(m, -1.0)
             self.meter[r] = m
@@ -848,7 +862,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
                 if self.read_started is None:
                     self.read_started = self.t
                 r = self.index[slot]
-                if self._cushion(r) >= self._throw_bar():
+                if self._judged(r) >= self._throw_bar():
                     self._decide_throw(r)
                     return
                 if self.t - self.read_started > 0.45:
@@ -863,7 +877,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
             else:
                 options = available
             best = max(
-                ((self._cushion(self.index[s]), self.index[s]) for s, _ in options),
+                ((self._judged(self.index[s]), self.index[s]) for s, _ in options),
                 key=lambda c: c[0],
                 default=(-99.0, -1),
             )
@@ -876,6 +890,16 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
                 < (0.008 + 0.0002 * self.skill(qb, Skill.COMPOSURE))
             ):
                 self._throw_away()
+
+    def _judged(self, r: int) -> float:
+        """The window as the QB judges it: the real cushion plus his error
+        on this read, which shrinks with Awareness. One error per receiver
+        per play, so a long look doesn't give him many chances to misjudge."""
+        err = self.window_err.get(r)
+        if err is None:
+            sd = 0.3 + (100 - self.skill(self.qb, Skill.AWARENESS)) * 0.012
+            err = self.window_err[r] = float(self.rng.normal(0, sd))
+        return self._cushion(r) + err
 
     def _throw_bar(self) -> float:
         # Higher Awareness waits for a cleaner window.
@@ -988,7 +1012,8 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
             if dist < 15
             else self.skill(qb, Skill.DEEP_ACCURACY)
         )
-        sd = 0.4 + dist * (0.035 + (70 - acc_skill) * 0.0006)
+        sd = 0.3 + dist * (0.03 + (70 - acc_skill) * 0.0006)
+        sd += max(0.0, dist - 15) * 0.02  # the long ball sprays more
         if self.under_pressure:
             sd *= 1.0 + (100 - self.skill(qb, Skill.COMPOSURE)) * 0.01
         aim = aim + self.rng.normal(0, sd, 2)
@@ -1052,9 +1077,9 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
             q = 1 - dj / reach_j
             bs = self.skill(j, Skill.BALL_SKILLS) / 60
             if in_reach:
-                p_int, p_def = 0.2 * q * bs, 0.5 * q * bs
+                p_int, p_def = 0.35 * q * bs, 0.45 * q * bs
             else:
-                p_int, p_def = 0.7 * q * bs, 0.25 * q
+                p_int, p_def = 0.8 * q * bs, 0.2 * q
             roll = self.rng.random()
             if roll < p_int:
                 self.event(f"Intercepted by {self.slots[j]}")
@@ -1070,11 +1095,11 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
             self.event(f"Incomplete, {d_r:.1f} yards from {self.slots[r]}")
             self._end_play("incomplete")
             return
-        p = 0.92 - 0.2 * (d_r / reach_r) ** 2
+        p = 0.98 - 0.15 * (d_r / reach_r) ** 2
         p *= (self.skill(r, Skill.HANDS) / 60) ** 0.3
         contested = any(_dist(self.pos[j], self.pos[r]) < 1.3 for j in range(11, 22))
         if contested:
-            p *= 0.88 * (self.skill(r, Skill.CONTESTED_CATCH) / 60) ** 0.3
+            p *= 0.93 * (self.skill(r, Skill.CONTESTED_CATCH) / 60) ** 0.3
         if self.rng.random() < p:
             self.event(
                 f"Caught by {self.slots[r]}" + (" in traffic" if contested else "")
@@ -1191,7 +1216,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
     def _fumble_check(self, tackler: int, carrier: int) -> None:
         force = self.mass[tackler] * math.hypot(*self.vel[tackler]) / 1500
         p = (
-            0.006
+            0.014
             * (0.5 + force)
             * (60 / max(self.skill(carrier, Skill.BALL_SECURITY), 1))
         )

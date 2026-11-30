@@ -1,0 +1,112 @@
+"""League calibration: sim all-average games and compare to NFL targets.
+
+uv run python -m src.engine.calibrate             # 40 games
+uv run python -m src.engine.calibrate --games 100 --seed 7
+
+The targets are per team per game, from recent NFL seasons (the design
+doc's calibration table). Each has a tolerance; a stat outside it is
+flagged. Kicking still uses the stub resolver, so FG% and XP% measure the
+stub, not the engine.
+"""
+
+import argparse
+import time
+from dataclasses import dataclass
+
+from src.engine.resolver import PlayEngineResolver
+from src.game.boxscore import box_score
+from src.game.events import EventKind
+from src.game.game import Game
+from src.game.simple_coach import SimpleCoach
+
+
+@dataclass(frozen=True)
+class Target:
+    name: str
+    value: float
+    tolerance: float
+    fmt: str = "{:.1f}"
+
+
+TARGETS = [
+    Target("Points", 22.0, 2.5),
+    Target("Plays", 62.0, 4.0),
+    Target("Yards per play", 5.3, 0.4, "{:.2f}"),
+    Target("Completion %", 0.65, 0.03, "{:.1%}"),
+    Target("Yards per attempt", 6.9, 0.6, "{:.2f}"),
+    Target("Sack %", 0.07, 0.015, "{:.1%}"),
+    Target("Interception %", 0.022, 0.006, "{:.1%}"),
+    Target("Yards per carry", 4.3, 0.4, "{:.2f}"),
+    Target("Pass share", 0.58, 0.04, "{:.0%}"),
+    Target("3rd-down conversion", 0.39, 0.04, "{:.0%}"),
+    Target("Turnovers", 1.2, 0.3, "{:.2f}"),
+    Target("FG %", 0.85, 0.06, "{:.0%}"),
+    Target("XP %", 0.95, 0.03, "{:.0%}"),
+]
+
+
+def league_stats(games: int, seed: int = 0) -> dict[str, float]:
+    """Per-team-per-game stats over ``games`` all-average games."""
+    teams = []
+    third = [0, 0]
+    kicks = {"field_goal": [0, 0], "pat_kick": [0, 0]}
+    for g_seed in range(seed, seed + games):
+        coaches = (SimpleCoach(g_seed * 3 + 1), SimpleCoach(g_seed * 3 + 2))
+        game = Game(coaches, PlayEngineResolver(g_seed), seed=g_seed).play()
+        teams += box_score(game.events, game.time_of_possession)
+        for e in game.events:
+            if e.kind != EventKind.PLAY:
+                continue
+            if e.play_type in ("run", "pass") and e.down == 3:
+                third[1] += 1
+                third[0] += bool(e.first_down or e.points)
+            if e.play_type in kicks:
+                kicks[e.play_type][1] += 1
+                kicks[e.play_type][0] += e.outcome in ("field_goal_good", "try_good")
+    n = len(teams)
+    att = sum(t.pass_attempts for t in teams)
+    sacks = sum(t.sacks_taken for t in teams)
+    rushes = sum(t.rushes for t in teams)
+    plays = att + sacks + rushes
+    return {
+        "Points": sum(t.points for t in teams) / n,
+        "Plays": plays / n,
+        "Yards per play": sum(t.total_yards for t in teams) / plays,
+        "Completion %": sum(t.completions for t in teams) / att,
+        "Yards per attempt": sum(t.pass_yards for t in teams) / att,
+        "Sack %": sacks / (att + sacks),
+        "Interception %": sum(t.interceptions_thrown for t in teams) / att,
+        "Yards per carry": sum(t.rush_yards for t in teams) / rushes,
+        "Pass share": (att + sacks) / plays,
+        "3rd-down conversion": third[0] / max(third[1], 1),
+        "Turnovers": sum(t.turnovers for t in teams) / n,
+        "FG %": kicks["field_goal"][0] / max(kicks["field_goal"][1], 1),
+        "XP %": kicks["pat_kick"][0] / max(kicks["pat_kick"][1], 1),
+    }
+
+
+def report(stats: dict[str, float]) -> list[tuple[Target, float, bool]]:
+    return [
+        (t, stats[t.name], abs(stats[t.name] - t.value) <= t.tolerance) for t in TARGETS
+    ]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--games", type=int, default=40)
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+    start = time.time()
+    rows = report(league_stats(args.games, args.seed))
+    print(f"{args.games} all-average games in {time.time() - start:.0f}s\n")
+    print(f"{'Stat':22s}{'League':>10s}{'Target':>10s}  In range")
+    for t, value, ok in rows:
+        print(
+            f"{t.name:22s}{t.fmt.format(value):>10s}{t.fmt.format(t.value):>10s}"
+            f"  {'yes' if ok else 'NO'}"
+        )
+    print(f"\n{sum(ok for *_, ok in rows)}/{len(rows)} in range")
+
+
+if __name__ == "__main__":
+    main()
