@@ -14,12 +14,9 @@ import numpy as np
 
 from src.engine.engine import PassPlaySim
 from src.engine.players import DEFENSE_SLOTS, OFFENSE_SLOTS, identical_lineup
-from src.engine.plays import (
-    COVERAGES,
-    COVERAGES_BY_NAME,
-    PASS_PLAYS,
-    PASS_PLAYS_BY_NAME,
-)
+from src.engine.defense import DEFENSE_CALLS as COVERAGES
+from src.engine.defense import DEFENSE_CALLS_BY_NAME as COVERAGES_BY_NAME
+from src.engine.plays import PASS_PLAYS, PASS_PLAYS_BY_NAME
 from src.engine.resolver import PassOnlyCoach, PlayEngineResolver
 
 
@@ -81,7 +78,7 @@ def main() -> None:
         play = plays[k % len(plays)]
         coverage = coverages[(k // len(plays)) % len(coverages)]
         result, _ = PassPlaySim(
-            play, coverage, offense, defense, args.ball_on, rng
+            play, coverage, offense, defense, args.ball_on, rng, mirror=bool(k % 2)
         ).run()
         outcomes[result.outcome.value] += 1
         gained = result.outcome.value in ("pass_complete", "sack")
