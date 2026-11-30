@@ -1,0 +1,28 @@
+# Local development database.
+#
+#   docker compose up -d db
+#
+# Creates football_gm and football_gm_test, matching .env.example.
+
+name: football-gm
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: gm
+      POSTGRES_PASSWORD: gm
+      POSTGRES_DB: football_gm
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scripts/create_test_db.sql:/docker-entrypoint-initdb.d/create_test_db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gm -d football_gm"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
