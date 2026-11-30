@@ -91,3 +91,60 @@ PASS_PLAYS = [
     ),
 ]
 PASS_PLAYS_BY_NAME = {p.name: p for p in PASS_PLAYS}
+
+
+# ------------------------------------------------------------------- runs
+
+# Run schemes give the blockers their rules (see rungame.py). The aiming
+# point is the lateral spot, toward the play side, the back first heads for.
+SCHEMES = (
+    "inside_zone",
+    "outside_zone",
+    "power",
+    "counter",
+    "duo",
+    "toss",
+    "draw",
+    "sneak",
+)
+
+
+@dataclass(frozen=True)
+class RunPlay:
+    name: str
+    formation: str
+    scheme: str
+    aim: float  # yards toward the play side from the ball
+    carrier: str = "RB"
+    handoff: float = 0.55  # seconds after the snap
+    # Plays are written going right; mirroring sends them left.
+    tags: tuple[str, ...] = field(default=())
+
+    @property
+    def form(self) -> Formation:
+        return FORMATIONS[self.formation]
+
+    def __post_init__(self):
+        if self.scheme not in SCHEMES:
+            raise ValueError(f"unknown scheme {self.scheme}")
+
+
+RUN_PLAYS = [
+    RunPlay("Inside Zone", "Shotgun Doubles", "inside_zone", aim=1.5),
+    RunPlay("Outside Zone", "Singleback Ace", "outside_zone", aim=5.0, handoff=0.6),
+    RunPlay("Power", "I-Form", "power", aim=3.0, handoff=0.7),
+    RunPlay("Counter", "Pistol", "counter", aim=3.3, handoff=0.8),
+    RunPlay("Duo", "Singleback Ace", "duo", aim=0.8, handoff=0.6),
+    RunPlay("Toss", "I-Form", "toss", aim=7.0, handoff=0.3),
+    RunPlay("Draw", "Shotgun Doubles", "draw", aim=1.0, handoff=0.95),
+    RunPlay(
+        "QB Sneak",
+        "Goal Line",
+        "sneak",
+        aim=0.5,
+        carrier="QB",
+        handoff=0.0,
+        tags=("short",),
+    ),
+]
+RUN_PLAYS_BY_NAME = {p.name: p for p in RUN_PLAYS}

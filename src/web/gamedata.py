@@ -6,7 +6,7 @@ game into a single viewer page.
 
 from dataclasses import dataclass
 
-from src.engine.resolver import PassOnlyCoach, PlayEngineResolver
+from src.engine.resolver import PlayEngineResolver
 from src.game.events import Event, EventKind, clock_text
 from src.game.game import Game
 from src.game.simple_coach import SimpleCoach
@@ -26,12 +26,9 @@ class SimmedGame:
 
 
 def sim_game(seed: int) -> SimmedGame:
-    """A full game of pass plays (milestone 2's engine), every play recorded."""
+    """A full game in the play engine, every snap from scrimmage recorded."""
     game = Game(
-        (
-            PassOnlyCoach(SimpleCoach(seed * 2 + 1)),
-            PassOnlyCoach(SimpleCoach(seed * 2 + 2)),
-        ),
+        (SimpleCoach(seed * 2 + 1), SimpleCoach(seed * 2 + 2)),
         PlayEngineResolver(seed),
         seed=seed,
         abbrevs=(TEAMS[0][0], TEAMS[1][0]),

@@ -33,10 +33,15 @@ def test_game_lists_every_play_with_the_score_before_and_after(game):
     assert len(game["teams"]) == 2
 
 
-def test_every_pass_play_has_a_replay_and_kicks_do_not(client, game):
+def test_every_run_and_pass_has_a_replay_and_kicks_do_not(client, game):
+    scrimmage = {"pass", "run"}
     passes = [p for p in game["plays"] if p["play_type"] == "pass"]
-    assert passes and all(p["has_replay"] for p in passes)
-    assert not any(p["has_replay"] for p in game["plays"] if p["play_type"] != "pass")
+    runs = [p for p in game["plays"] if p["play_type"] == "run"]
+    assert passes and runs
+    assert all(p["has_replay"] for p in passes + runs)
+    assert not any(
+        p["has_replay"] for p in game["plays"] if p["play_type"] not in scrimmage
+    )
 
     play = passes[0]
     replay = client.get(f"/api/games/{game['id']}/plays/{play['index']}/replay").json()

@@ -83,6 +83,12 @@ class Ball:
 class PassPlaySim:
     """Runs one pass play. Build it, call run(), read result and replay."""
 
+    # A tackled carrier keeps this share of his speed for this many seconds
+    # while he goes down.
+    FALL = (0.45, 0.35)
+    # Log-odds of an even tackle attempt succeeding.
+    TACKLE_BASE = 2.4
+
     def __init__(
         self,
         play: PassPlay,
@@ -620,7 +626,12 @@ class PassPlaySim:
             if self.body[i] == Body.DOWN or self.body[j] == Body.DOWN:
                 continue
             if self.phase == "run" and self.carrier in (i, j):
-                continue  # contact with the carrier is a tackle contest
+                other = j if i == self.carrier else i
+                if self.team[other] != self.team[self.carrier] and self.body[other] in (
+                    Body.RUNNING,
+                    Body.STUMBLING,
+                ):
+                    continue  # contact with the carrier is a tackle contest
             overlap = 2 * RADIUS - d[i, j]
             u = diff[i, j] / d[i, j] if d[i, j] > 1e-6 else np.array([0.0, 1.0])
             mi, mj = self.mass[i], self.mass[j]
@@ -1007,7 +1018,7 @@ class PassPlaySim:
             self.skill(carrier, Skill.ELUSIVENESS)
             + self.skill(carrier, Skill.POWER_RUNNING)
         )
-        x = 2.4 + (self.skill(tackler, Skill.TACKLING) - elusive) / 20
+        x = self.TACKLE_BASE + (self.skill(tackler, Skill.TACKLING) - elusive) / 20
         mom_t = self.mass[tackler] * math.hypot(*self.vel[tackler])
         mom_c = self.mass[carrier] * math.hypot(*self.vel[carrier])
         x += 0.6 * (mom_t - mom_c) / (mom_c + mom_t + 800)
@@ -1024,18 +1035,29 @@ class PassPlaySim:
     def _run_contests(self) -> None:
         c = self.carrier
         if self.tackled_at is not None:
-            if self.t >= self.tackled_at + 0.35:
+            if self.t >= self.tackled_at + self.FALL[1]:
                 self.body[c] = Body.DOWN
                 self._end_play("tackle")
             return
         if self._check_carrier_end():
             return
-        # Downfield blocks.
+        self._downfield_blocks()
+        for i in list(self.run_blocks):
+            if self.t >= self.run_blocks[i][1]:
+                del self.run_blocks[i]
+                if self.body[i] == Body.ENGAGED:
+                    self.body[i] = Body.RUNNING
+        self._tackles()
+
+    def _downfield_blocks(self) -> None:
+        """A teammate of the carrier who runs into a defender blocks him for
+        a moment."""
+        c = self.carrier
         for i in self.teammates(c):
-            if i == c or i in self.run_blocks or self.body[i] != Body.RUNNING:
+            if i == c or i in self.run_blocks or not self._may_block(i):
                 continue
             for j in self.opponents(c):
-                if self.body[j] != Body.RUNNING:
+                if not self._may_block(j):
                     continue
                 if _dist(self.pos[i], self.pos[j]) < 0.95:
                     until = self.t + self.rng.uniform(0.4, 1.3)
@@ -1043,12 +1065,12 @@ class PassPlaySim:
                     self.run_blocks[j] = (i, until)
                     self.body[i] = self.body[j] = Body.ENGAGED
                     break
-        for i in list(self.run_blocks):
-            if self.t >= self.run_blocks[i][1]:
-                del self.run_blocks[i]
-                if self.body[i] == Body.ENGAGED:
-                    self.body[i] = Body.RUNNING
-        # Tackles.
+
+    def _may_block(self, i: int) -> bool:
+        return self.body[i] == Body.RUNNING
+
+    def _tackles(self) -> None:
+        c = self.carrier
         for j in self.opponents(c):
             if self.body[j] != Body.RUNNING:
                 continue
@@ -1061,7 +1083,7 @@ class PassPlaySim:
                 self.tackled_at = self.t
                 self.body[c] = Body.TACKLING
                 self.body[j] = Body.TACKLING
-                self.vel[c] *= 0.45
+                self.vel[c] *= self.FALL[0]
                 self.event(f"Tackled by {self.slots[j]}")
                 self._fumble_check(j, c)
                 return
@@ -1095,7 +1117,7 @@ class PassPlaySim:
             self.event(
                 "Fumble! " + ("Recovered by the defense" if lost else "Recovered")
             )
-            if lost and self.outcome == Outcome.PASS_COMPLETE:
+            if lost and self.outcome in (Outcome.PASS_COMPLETE, Outcome.RUN):
                 self.fumble = True
 
     def _check_carrier_end(self) -> bool:
@@ -1127,7 +1149,7 @@ class PassPlaySim:
     # ------------------------------------------------------------ record
 
     def _record(self) -> None:
-        if self.phase in ("air",) and self.ball:
+        if self.phase in ("air", "pitch") and self.ball:
             ball = self.ball.position(self.t)
             carrier = -1
         elif self.phase == "dead" and self.carrier == -1 and self.ball:
