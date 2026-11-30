@@ -23,6 +23,7 @@ from src.game.calls import (
 )
 from src.game.events import Event, EventKind, clock_text, spot_text
 from src.game.rules import NFL_2025, RuleSet
+from src.game.ai.models import expected_points as position_value
 from src.game.state import ClockStatus, GameState, Phase
 
 
@@ -90,28 +91,12 @@ CALL_OUTCOMES = {
 
 
 def expected_points(state: GameState, team: int) -> float:
-    """A rough value of the position for ``team``, in points.
-
-    Good enough to accept or decline penalties until the AI coordinator's win
-    probability model arrives (milestone 5).
-    """
+    """The score margin for ``team`` plus the value of the position, in
+    points (the fitted expected points model)."""
     if state.phase == Phase.OVER:
         return 100.0 * np.sign(state.lead(team))
-    if state.phase == Phase.TRY:
-        value = 0.95
-    elif state.phase in (Phase.KICKOFF, Phase.SAFETY_KICK):
-        # The receiving team usually starts near its 30.
-        value = -_scrimmage_value(30, 1, 10)
-    else:
-        value = _scrimmage_value(state.ball_on, state.down, state.distance)
     sign = 1 if state.possession == team else -1
-    return state.lead(team) + sign * value
-
-
-def _scrimmage_value(ball_on: int, down: int, distance: int) -> float:
-    value = -0.7 + 0.065 * ball_on
-    value -= 0.45 * (down - 1) + 0.06 * max(0, distance - 10)
-    return value
+    return state.lead(team) + sign * position_value(state)
 
 
 @dataclass
