@@ -512,3 +512,51 @@ def test_a_blocked_field_goal_returned():
     s = game.state
     assert s.possession == 1 and s.ball_on == 100 - 62 + 20
     assert "blocked" in game.events[-1].text
+
+
+def _kickoff(result, call=PlayType.KICKOFF):
+    game, res, (home, _) = scrimmage_game()
+    game.state.phase, game.state.ball_on, game.state.down = Phase.KICKOFF, 35, 0
+    snap(game, res, home, result, call=OffenseCall(call))
+    return game
+
+
+def test_dynamic_kickoff_spots():
+    # Landed in the zone and downed in the end zone: the 20.
+    game = _kickoff(PlayResult(Outcome.KICK_TOUCHBACK, downed=True))
+    assert situation(game) == (1, 20, 1, 10)
+    # Short of the landing zone: the 40, like out of bounds.
+    game = _kickoff(PlayResult(Outcome.KICK_SHORT, play_time=3.0))
+    assert situation(game) == (1, 40, 1, 10)
+    game = _kickoff(PlayResult(Outcome.KICK_OUT_OF_BOUNDS, play_time=3.0))
+    assert situation(game) == (1, 40, 1, 10)
+
+
+def test_a_loose_kickoff_recovered_by_the_kicking_team():
+    game = _kickoff(
+        PlayResult(
+            Outcome.KICK_RETURN, return_spot=72, kicking_team_ball=True, play_time=6.0
+        )
+    )
+    assert situation(game) == (0, 72, 1, 10)
+    assert game.events[-1].text.startswith("Loose ball")
+
+
+def test_a_failed_onside_kick():
+    game = _kickoff(
+        PlayResult(Outcome.KICK_RETURN, return_spot=53, play_time=3.0),
+        call=PlayType.ONSIDE_KICK,
+    )
+    assert situation(game) == (1, 53, 1, 10)
+    assert "Onside kick recovered by the receiving team" in game.events[-1].text
+
+
+def test_fakes_are_runs():
+    game, resolver, (home, _) = scrimmage_game(ball_on=40, down=4, distance=3)
+    snap(game, resolver, home, run(7), call=OffenseCall(PlayType.PUNT))
+    assert situation(game) == (0, 47, 1, 10)
+    assert game.events[-1].text.startswith("Fake punt!")
+    game, resolver, (home, _) = scrimmage_game(ball_on=75, down=4, distance=2)
+    snap(game, resolver, home, run(1), call=OffenseCall(PlayType.FIELD_GOAL))
+    assert situation(game) == (1, 24, 1, 10)
+    assert game.events[-1].text.startswith("Fake field goal!")

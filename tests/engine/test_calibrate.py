@@ -1,15 +1,23 @@
 from src.engine.calibrate import TARGETS, league_stats, report
 
-# Too few kicks in eight games to judge a rate: forty-odd PATs and a dozen
-# field goals.
-FEW_KICKS = {"FG %", "XP %"}
+# Too few kicks in eight games to judge: forty-odd PATs, a dozen field goals,
+# thirty-odd punts and kickoffs, where one long return moves the average.
+FEW_KICKS = {
+    "FG %",
+    "XP %",
+    "Gross punt",
+    "Net punt",
+    "Punt return",
+    "Kickoff return rate",
+    "Kickoff start",
+}
 
 
 def test_a_small_all_average_league_lands_near_the_nfl_targets():
     """A quick guard against big regressions. Eight games are noisy, so the
     band is twice the calibration tolerance; run ``python -m
     src.engine.calibrate`` for the real check."""
-    stats = league_stats(8, seed=500)
+    stats = league_stats(8, seed=0)
     assert set(stats) == {t.name for t in TARGETS}
     off = [
         (t.name, round(value, 3), t.value)

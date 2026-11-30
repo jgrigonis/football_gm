@@ -264,6 +264,7 @@ class KickPlaySim(PassPlaySim):
     # in traffic.
     TACKLE_BASE = 0.5
     PLAY_NAME = "Kick"
+    FIRST_EVENT = "Snap"
 
     def __init__(
         self,
@@ -329,7 +330,7 @@ class KickPlaySim(PassPlaySim):
         self.recovered_at: float | None = None
         self.end_reason = ""
 
-        self.snapper = self.i(OFFENSE, "C")
+        self.snapper = self.index.get((OFFENSE, "C"), -1)  # no snap on a free kick
         self.replay = Replay(
             dt=DT,
             ball_on=ball_on,
@@ -358,7 +359,7 @@ class KickPlaySim(PassPlaySim):
     # ----------------------------------------------------------- the loop
 
     def run(self) -> tuple[PlayResult, Replay]:
-        self.event("Snap")
+        self.event(self.FIRST_EVENT)
         self._snap()
         while self.phase != "dead" and self.t < 20.0:
             self.tick()
@@ -369,10 +370,98 @@ class KickPlaySim(PassPlaySim):
     def _snap(self) -> None:
         raise NotImplementedError
 
+    # -------------------------------------------------------------- fakes
+
+    fake = False
+    fake_t = 0.0
+    fake_carrier = -1
+
+    def _fake_contests(self) -> bool:
+        """A fake: the up-back or the holder takes off once he has the ball,
+        and it's an ordinary run from there. True when it has handled the
+        tick."""
+        if not self.fake:
+            return False
+        if self.phase == "snap" and self.t >= self.fake_t:
+            c = self.fake_carrier
+            self.event(f"Fake! {self.slots[c]} keeps it")
+            self.carrier = c
+            self.catch_x = float(self.pos[c][0])
+            self.ball = None
+            self.phase = "run"
+            # The defense reads it and fights off its blocks.
+            for i, (b, until) in list(self.run_blocks.items()):
+                if self.team[i] == DEFENSE:
+                    soon = self.t + self.rng.uniform(0.2, 0.9)
+                    self.run_blocks[i] = (b, min(until, soon))
+                    if b in self.run_blocks:
+                        self.run_blocks[b] = (i, min(self.run_blocks[b][1], soon))
+            return True
+        if self.phase == "run":
+            self._release_blocks()
+            self._run_contests()
+            return True
+        return False
+
+    def _decide_carrier(self, i: int) -> tuple[np.ndarray, float]:
+        """On a fake from a field goal the holder bends it to the edge,
+        away from the rush, before he turns upfield."""
+        if (
+            self.fake
+            and i == self.fake_carrier
+            and self.fake_carrier == self.index.get((OFFENSE, "P"))
+            and isinstance(self, FieldGoalSim)
+            and self.t < self.fake_t + 0.9
+            and self.body[i] != Body.TACKLING
+        ):
+            side = 1.0 if self.mirror else -1.0
+            return np.array([self.pos[i][0] + 2.0, side * 12.0]), 1.0
+        return super()._decide_carrier(i)
+
+    def _downfield_blocks(self) -> None:
+        """On a fake, a block on the move is a one-time thing for each pair:
+        nobody gets walled off by the same man again and again."""
+        if not self.fake:
+            return super()._downfield_blocks()
+        c = self.carrier
+        for i in self.teammates(c):
+            if i == c or i in self.run_blocks or not self._may_block(i):
+                continue
+            for j in self.opponents(c):
+                if not self._may_block(j) or i in self.shed.get(j, ()):
+                    continue
+                if _dist(self.pos[i], self.pos[j]) < 0.95:
+                    until = self.t + self.rng.uniform(0.4, 1.3)
+                    self.run_blocks[i] = (j, until)
+                    self.run_blocks[j] = (i, until)
+                    self.body[i] = self.body[j] = Body.ENGAGED
+                    self.shed.setdefault(j, set()).add(i)
+                    break
+
+    def _fake_result(self) -> PlayResult:
+        self.replay.events = self.events
+        end = float(self.pos[self.carrier][0])
+        yards = self.yards_to_goal if self.end_reason == "touchdown" else round(end)
+        kw = dict(
+            yards=yards, play_time=round(self.t, 1), out_of_bounds=self.out_of_bounds
+        )
+        if self.fumble:
+            result = PlayResult(Outcome.FUMBLE_LOST, **kw)
+        else:
+            result = PlayResult(Outcome.RUN, **kw)
+        self.replay.summary = f"fake, {result.outcome.value} {yards}"
+        return PlayResult(**{**result.__dict__, "replay": self.replay})
+
     def decide(self, i: int) -> tuple[np.ndarray, float]:
         here = self.pos[i]
         if self.body[i] in (Body.DOWN, Body.TACKLING) and i != self.carrier:
             return here, 0.0
+        if i in self.run_blocks and self.t >= self.run_blocks[i][1]:
+            # Released: free to run again (before the run phase's own block
+            # handling drops the block and leaves him engaged).
+            del self.run_blocks[i]
+            if self.body[i] == Body.ENGAGED:
+                self.body[i] = Body.RUNNING
         if i in self.run_blocks:
             if self.t < self.run_blocks[i][1]:
                 if self.phase != "run" and i in self.rushers:
@@ -393,7 +482,9 @@ class KickPlaySim(PassPlaySim):
                 if self.body[i] == Body.ENGAGED:
                     self.body[i] = Body.RUNNING
 
-    def _line_contacts(self, rushers, protectors, hold: float) -> None:
+    def _line_contacts(
+        self, rushers, protectors, hold: float, reach: float = 0.95
+    ) -> None:
         """A rusher who runs into a protector is held up for a while: longer
         for a better blocker, shorter for a better shedder. He doesn't get
         caught by the same man twice."""
@@ -407,7 +498,7 @@ class KickPlaySim(PassPlaySim):
                     continue
                 if b in self.shed.get(r, ()):
                     continue
-                if _dist(self.pos[r], self.pos[b]) >= 0.95:
+                if _dist(self.pos[r], self.pos[b]) >= reach:
                     continue
                 edge = (
                     self.skill(b, Skill.PASS_BLOCKING)
@@ -564,9 +655,11 @@ class FieldGoalSim(KickPlaySim):
         mirror: bool = False,
         hold_depth: int = 7,
         extra_point: bool = False,
+        fake: bool = False,
     ):
         self.hold_depth = hold_depth
         self.extra_point = extra_point
+        self.fake = fake
         if extra_point:
             self.PLAY_NAME = "Extra Point"
         unit = dict(FIELD_GOAL_UNIT)
@@ -585,6 +678,10 @@ class FieldGoalSim(KickPlaySim):
         self.protectors = [
             i for i in self.unit(OFFENSE) if i not in (self.holder, self.kicker)
         ]
+        if fake:
+            # The holder catches the snap, rises and runs.
+            self.fake_carrier = self.holder
+            self.fake_t = 0.42
 
     def _snap(self) -> None:
         snap = self.skill(self.snapper, Skill.SNAPPING)
@@ -631,6 +728,8 @@ class FieldGoalSim(KickPlaySim):
         return self._protect(i, self.spot)
 
     def contests(self) -> None:
+        if self._fake_contests():
+            return
         self._release_blocks()
         if self.phase == "snap":
             self._line_contacts(self.rushers, self.protectors, self.HOLD)
@@ -703,6 +802,8 @@ class FieldGoalSim(KickPlaySim):
         self._end_play("kick")
 
     def _result(self) -> PlayResult:
+        if self.fake and self.carrier >= 0:
+            return self._fake_result()
         self.replay.events = self.events
         t = round(self.t, 1)
         if self.extra_point:
@@ -746,6 +847,7 @@ class PuntSim(KickPlaySim):
 
     PLAY_NAME = "Punt"
     HOLD = 1.1
+    TACKLE_BASE = 0.0  # a returner at full speed in space is hard to bring down
     PIN_LINE = 9  # yards from the goal line a pooch punt aims for
 
     def __init__(
@@ -755,6 +857,7 @@ class PuntSim(KickPlaySim):
         ball_on: int,
         rng: np.random.Generator,
         mirror: bool = False,
+        fake: bool = False,
     ):
         ret = dict(PUNT_RETURN)
         to_goal = 100 - ball_on
@@ -787,8 +890,25 @@ class PuntSim(KickPlaySim):
         self.rejam: dict[int, float] = {}
         self.lane_y = 0.0
         self.catch_t_ret = 99.0
+        if fake:
+            # A direct snap to the personal protector.
+            self.fake = True
+            self.fake_carrier = self.i(OFFENSE, "FB")
+            self.fake_t = 0.45
 
     def _snap(self) -> None:
+        if self.fake:
+            self.kick_t = 9.0
+            self.catch_t = 9.0
+            self.ball = Ball(
+                start=_f((-0.5, 0.0)),
+                end=self.pos[self.fake_carrier].copy(),
+                launch_t=0.0,
+                arrive_t=self.fake_t,
+                target=self.fake_carrier,
+                end_z=1.0,
+            )
+            return
         snap = self.skill(self.snapper, Skill.SNAPPING)
         self.kick_t = 2.05 + self.rng.normal(0, 0.06)
         if self.rng.random() < 0.004 + (100 - snap) * 0.0002:
@@ -916,6 +1036,8 @@ class PuntSim(KickPlaySim):
     # ---------------------------------------------------------- contests
 
     def contests(self) -> None:
+        if self._fake_contests():
+            return
         self._release_blocks()
         if self.phase == "snap":
             self._line_contacts(self.rushers + self.holdup, self.protectors, self.HOLD)
@@ -1196,6 +1318,8 @@ class PuntSim(KickPlaySim):
         self._end_play("out of bounds")
 
     def _result(self) -> PlayResult:
+        if self.fake and self.carrier >= 0:
+            return self._fake_result()
         self.replay.events = self.events
         t = round(self.t, 1)
         kw: dict = dict(play_time=t, blocked=self.blocked)

@@ -19,7 +19,7 @@ threshold (design doc):
 import math
 
 from src.game.ai.models import win_probability
-from src.game.calls import PlayType
+from src.game.calls import FAKE_FIELD_GOAL, FAKE_PUNT, PlayType
 from src.game.state import ClockStatus, GameState, Phase
 from src.game.stub import field_goal_probability
 
@@ -27,6 +27,7 @@ TWO_POINT_CHART = {-15, -10, -5, -2, 1, 5}  # lead after the touchdown
 TWO_POINT_RATE = 0.48
 KICK_RATE = 0.95
 NET_PUNT = 41
+FAKE_RATE = 0.025  # fakes per eligible punt (short 4th down), average coach
 PIN = 8  # where a short-field punt is downed, on average
 KNEEL_SECONDS = 40  # a team with the ball and the lead runs this out
 PLAY_SECONDS = 6.0
@@ -138,6 +139,22 @@ class GameManagement:
             caution = min(caution, 0.0)  # trailing late, everyone plays the math
         options[None] -= caution * self._point_value(s, team)
         return max(options, key=options.get)
+
+    def fake_name(self, game, team: int, kick: PlayType) -> str:
+        """Now and then, on a short 4th down, fake it: about one punt in a
+        hundred and fifty at the right distance, more for a bold coach, and
+        never once the game is down to its last few minutes."""
+        s = game.state
+        if s.distance > (5 if kick == PlayType.PUNT else 2) or self.late(s, 300):
+            return ""
+        if kick == PlayType.PUNT and s.ball_on > 60:
+            return ""  # past midfield a fake punt gains little a punt doesn't
+        rate = FAKE_RATE * (0.5 + self.boldness()) * (1.5 - s.distance * 0.2)
+        if kick == PlayType.FIELD_GOAL:
+            rate *= 0.5
+        if self.rng.random() >= rate:
+            return ""
+        return FAKE_PUNT if kick == PlayType.PUNT else FAKE_FIELD_GOAL
 
     # ------------------------------------------------------------- kneels
 

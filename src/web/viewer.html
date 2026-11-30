@@ -117,7 +117,7 @@ const wrapA = d => { d = (d + PI) % (2 * PI); if (d < 0) d += 2 * PI; return d -
 const lerpA = (a, b, u) => a + wrapA(b - a) * u;
 const ease = u => u * u * (3 - 2 * u);
 const BODY = { RUNNING: 0, ENGAGED: 1, TACKLING: 2, STUMBLING: 3, DOWN: 4 };
-const STATES = ['stance', 'run', 'block', 'engaged', 'rush', 'route', 'cover', 'drop', 'set', 'throw', 'catch', 'carry', 'wrapped', 'tackle', 'pile', 'fall', 'down', 'rise', 'stand', 'pursue', 'pull'];
+const STATES = ['stance', 'run', 'block', 'engaged', 'rush', 'route', 'cover', 'drop', 'set', 'throw', 'catch', 'carry', 'wrapped', 'tackle', 'pile', 'fall', 'down', 'rise', 'stand', 'pursue', 'pull', 'kneel'];
 const SI = Object.fromEntries(STATES.map((s, i) => [s, i]));
 const W = 160 / 3;
 
@@ -166,7 +166,11 @@ function buildTrack(R, meta) {
   const PRE = Math.round(PRE_S / dt), POST = Math.round(POST_S / dt);
   const P = R.players, kick = P.findIndex(p => p.slot === 'QB') < 0;
   // On a kick there's no QB: the holder or punter takes the snap, and the ball's flight comes from the engine.
-  const qb = kick ? P.findIndex(p => p.slot === 'P' && p.team === 0) : P.findIndex(p => p.slot === 'QB');
+  // A kickoff has no holder or punter: the kicker stands in.
+  const byslot = sl => P.findIndex(p => p.slot === sl && p.team === 0);
+  const qb = kick ? (byslot('P') >= 0 ? byslot('P') : byslot('K')) : P.findIndex(p => p.slot === 'QB');
+  // The holder on a field goal or extra point kneels until the kick is away.
+  const holds = /^(Field Goal|Extra Point)$/.test(R.play), kickedT = R.events.find(e => /^(Kick|Fake)/.test(e.text) && e.t > 0.2)?.t ?? 1.3;
   const evT = re => { const e = R.events.find(e => re.test(e.text)); return e ? e.t : null; };
   const throwT = evT(/^(Pass to|Thrown away)/);
   const wx = (j, i) => -F[j].p[2 * i + 1], wz = (j, i) => LOS + F[j].p[2 * i];
@@ -197,7 +201,8 @@ function buildTrack(R, meta) {
         s = 'engaged';
         let best = 2.6;
         for (let o = 0; o < n; o++) if (P[o].team !== p.team && f.b[o] === BODY.ENGAGED) { const d = hyp(wx(j, o) - x[i], wz(j, o) - z[i]); if (d < best) { best = d; target = Math.atan2(wx(j, o) - x[i], wz(j, o) - z[i]); } }
-      } else if (i === qb && throwT !== null && t >= throwT - 0.25 && t < throwT + 0.45) { s = 'throw'; if (aim) target = Math.atan2(aim[0] - x[i], aim[1] - z[i]) * 0.8; }
+      } else if (holds && i === qb && c !== qb && t < kickedT + 0.5) { s = 'kneel'; }
+      else if (i === qb && throwT !== null && t >= throwT - 0.25 && t < throwT + 0.45) { s = 'throw'; if (aim) target = Math.atan2(aim[0] - x[i], aim[1] - z[i]) * 0.8; }
       else if (i === qb && c === qb && !thrown && sp < 2) { s = 'set'; target = 0; }
       else if (i === c && i !== qb) s = t - holdSince < 0.25 ? 'catch' : 'carry';
       else if (p.team === 0 && p.position === 'OL' && sp < 3.5 && caughtBy < 0) {
@@ -409,6 +414,7 @@ function pose(f, p, x, z, face, s, st, dist, sp) {
   else if (S === 'throw') { const u = Math.min(1, st / 0.45); lean = 0.15 + u * 0.25; aR = u < 0.55 ? lerp(-0.8, -2.8, u / 0.55) : lerp(-2.8, -0.9, (u - 0.55) / 0.45); aL = -1.0 + u * 0.5; eR = u < 0.55 ? -1.7 : lerp(-1.7, -0.2, (u - 0.55) / 0.45); eL = -0.8; lL = -0.35; lR = 0.25; kL = 0.25; kR = 0.35; }
   else if (S === 'catch') { aL = aR = -2.0; aLz = 0.2; aRz = -0.2; eL = eR = -0.5; lean = 0.2; }
   else if (S === 'carry') { aR = -0.4; aRz = 0.06; eR = -2.1; }
+  else if (S === 'kneel') { hipY = 0.6; lean = 0.3; lL = -1.4; kL = 1.5; lR = 0.2; kR = 1.7; aL = aR = -1.0; aLz = 0.15; aRz = -0.15; eL = eR = -0.3; headX = -0.2; }
   else if (S === 'pull') { lean = 0.05; aL = aR = -2.7; eL = eR = -0.3; lL = lR = 0; kL = kR = 0.1; }
   else if (S === 'tackle' || S === 'pile') { lean = 0.95; aL = aR = -1.4; aLz = -0.3; aRz = 0.3; eL = eR = -0.9; kL += 0.4; kR += 0.4; headX = -0.5; }
   else if (S === 'wrapped') { lean = 0.55; aR = -0.4; aRz = 0.06; eR = -2.1; aL = -1.2 + Math.sin(st * 18) * 0.4; eL = -0.5; }

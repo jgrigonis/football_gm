@@ -40,6 +40,13 @@ class OffenseCall:
     personnel: str = ""
 
 
+# Play names that turn a punt or field goal call into a fake: a direct snap
+# to the up-back, or the holder keeping it.
+FAKE_PUNT = "Fake Punt"
+FAKE_FIELD_GOAL = "Fake Field Goal"
+FAKES = (FAKE_PUNT, FAKE_FIELD_GOAL)
+
+
 @dataclass(frozen=True)
 class DefenseCall:
     """Front, coverage and pressure arrive with the playbook (milestone 4)."""
@@ -62,6 +69,7 @@ class Outcome(StrEnum):
     KICK_RETURN = "kick_return"
     KICK_TOUCHBACK = "kick_touchback"
     KICK_OUT_OF_BOUNDS = "kick_out_of_bounds"
+    KICK_SHORT = "kick_short"  # landed short of the landing zone
     ONSIDE_RECOVERED = "onside_recovered"
     TRY_GOOD = "try_good"
     TRY_FAILED = "try_failed"
@@ -84,6 +92,7 @@ KICK_OUTCOMES = {
     Outcome.KICK_RETURN,
     Outcome.KICK_TOUCHBACK,
     Outcome.KICK_OUT_OF_BOUNDS,
+    Outcome.KICK_SHORT,
     Outcome.ONSIDE_RECOVERED,
 }
 TRY_OUTCOMES = {Outcome.TRY_GOOD, Outcome.TRY_FAILED}

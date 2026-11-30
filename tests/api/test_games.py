@@ -33,24 +33,12 @@ def test_game_lists_every_play_with_the_score_before_and_after(game):
     assert len(game["teams"]) == 2
 
 
-def test_every_snap_has_a_replay_and_kickoffs_do_not(client, game):
-    engine = {
-        "pass",
-        "run",
-        "kneel",
-        "spike",
-        "two_point",
-        "punt",
-        "field_goal",
-        "pat_kick",
-    }
+def test_every_play_has_a_replay(client, game):
+    # Every snap and every free kick runs in the play engine.
     passes = [p for p in game["plays"] if p["play_type"] == "pass"]
     runs = [p for p in game["plays"] if p["play_type"] == "run"]
     assert passes and runs
-    assert all(p["has_replay"] for p in passes + runs)
-    assert not any(
-        p["has_replay"] for p in game["plays"] if p["play_type"] not in engine
-    )
+    assert all(p["has_replay"] for p in game["plays"])
 
     play = passes[0]
     replay = client.get(f"/api/games/{game['id']}/plays/{play['index']}/replay").json()
@@ -62,9 +50,6 @@ def test_every_snap_has_a_replay_and_kickoffs_do_not(client, game):
 
 def test_missing_games_and_replays_are_404s(client, game):
     assert client.get("/api/games/999999").status_code == 404
-    kick = next(p for p in game["plays"] if not p["has_replay"])
-    url = f"/api/games/{game['id']}/plays/{kick['index']}/replay"
-    assert client.get(url).status_code == 404
     url = f"/api/games/{game['id']}/plays/{len(game['plays'])}/replay"
     assert client.get(url).status_code == 404
 

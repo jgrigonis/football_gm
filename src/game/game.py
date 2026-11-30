@@ -67,6 +67,7 @@ _KICK = {
     Outcome.KICK_RETURN,
     Outcome.KICK_TOUCHBACK,
     Outcome.KICK_OUT_OF_BOUNDS,
+    Outcome.KICK_SHORT,
 }
 CALL_OUTCOMES = {
     PlayType.RUN: {Outcome.RUN, Outcome.FUMBLE_LOST},
@@ -78,8 +79,14 @@ CALL_OUTCOMES = {
         Outcome.FUMBLE_LOST,
         Outcome.RUN,  # a scramble
     },
-    PlayType.PUNT: {Outcome.PUNT},
-    PlayType.FIELD_GOAL: {Outcome.FIELD_GOAL_GOOD, Outcome.FIELD_GOAL_MISSED},
+    # A fake punt or field goal is a run.
+    PlayType.PUNT: {Outcome.PUNT, Outcome.RUN, Outcome.FUMBLE_LOST},
+    PlayType.FIELD_GOAL: {
+        Outcome.FIELD_GOAL_GOOD,
+        Outcome.FIELD_GOAL_MISSED,
+        Outcome.RUN,
+        Outcome.FUMBLE_LOST,
+    },
     PlayType.KNEEL: {Outcome.KNEEL},
     PlayType.SPIKE: {Outcome.SPIKE},
     PlayType.KICKOFF: _KICK,
@@ -377,8 +384,21 @@ class Game:
                 else self.rules.kickoff_touchback
             )
             if o == Outcome.KICK_TOUCHBACK:
-                info.text = "Kick for a touchback."
-                self._give_ball(st, receiver, touchback, touchback, info)
+                if r.downed and not safety:
+                    # Landed in the zone and downed in the end zone.
+                    info.text = "Downed in the end zone for a touchback."
+                    spot = self.rules.kickoff_downed_touchback
+                else:
+                    info.text = "Kick for a touchback."
+                    spot = touchback
+                self._give_ball(st, receiver, spot, touchback, info)
+            elif o == Outcome.KICK_SHORT:
+                info.text = "Kick short of the landing zone."
+                self._give_ball(st, receiver, self.rules.kickoff_short, touchback, info)
+            elif o == Outcome.KICK_RETURN and r.kicking_team_ball:
+                info.text = "Loose ball recovered by the kicking team!"
+                info.turnover = True
+                self._give_ball(st, kicker, self._spot(r), touchback, info)
             elif o == Outcome.KICK_OUT_OF_BOUNDS:
                 info.text = "Kick out of bounds."
                 self._give_ball(
@@ -389,11 +409,15 @@ class Game:
                 self._give_ball(st, kicker, self._spot(r), touchback, info)
             else:
                 spot = self._spot(r)
-                info.text = "Kick returned"
+                info.text = (
+                    "Onside kick recovered by the receiving team at"
+                    if call.play_type == PlayType.ONSIDE_KICK
+                    else "Kick returned to"
+                )
                 if spot < 100:
-                    info.text += f" to the {spot_text(spot, receiver, self.abbrevs)}."
+                    info.text += f" the {spot_text(spot, receiver, self.abbrevs)}."
                 else:
-                    info.text += "."
+                    info.text = "Kick returned."
                 self._give_ball(st, receiver, spot, touchback, info)
             return info
 
@@ -409,6 +433,10 @@ class Game:
             if r.out_of_bounds:
                 info.text += ", out of bounds"
             info.text += "."
+            if call.play_type == PlayType.PUNT:
+                info.text = "Fake punt! " + info.text
+            elif call.play_type == PlayType.FIELD_GOAL:
+                info.text = "Fake field goal! " + info.text
             self._advance(st, r.yards, info)
         elif o in (Outcome.PASS_INCOMPLETE, Outcome.SPIKE):
             info.text = (
