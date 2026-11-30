@@ -1,0 +1,74 @@
+"""The event log. Play-by-play text and every stat are derived from it."""
+
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+
+class EventKind(StrEnum):
+    COIN_TOSS = "coin_toss"
+    PLAY = "play"
+    TIMEOUT = "timeout"
+    TWO_MINUTE_WARNING = "two_minute_warning"
+    END_OF_QUARTER = "end_of_quarter"
+    GAME_OVER = "game_over"
+
+
+@dataclass
+class Event:
+    kind: EventKind
+    quarter: int
+    clock: float
+    team: int | None = None  # the offense, the kicking team, or who called it
+    text: str = ""
+    # Situation at the snap (plays only).
+    down: int = 0
+    distance: int = 0
+    ball_on: int = 0
+    play_type: str = ""
+    outcome: str = ""
+    yards: int = 0
+    play_time: float = 0.0
+    # Time that ran off between the previous play and this snap.
+    runoff: float = 0.0
+    first_down: bool = False
+    turnover: bool = False
+    points: dict[int, int] = field(default_factory=dict)
+    penalty: str = ""
+    penalty_team: int | None = None
+    penalty_yards: int = 0
+    penalty_accepted: bool = False
+    # Score after the event.
+    score: tuple[int, int] = (0, 0)
+
+
+def clock_text(seconds: float) -> str:
+    whole = int(round(seconds))
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
+def spot_text(ball_on: int, team: int, abbrevs: tuple[str, str]) -> str:
+    """A yard line as a broadcast says it, e.g. 'KC 25' or 'BUF 40' or '50'."""
+    if ball_on == 50:
+        return "50"
+    if ball_on < 50:
+        return f"{abbrevs[team]} {ball_on}"
+    return f"{abbrevs[1 - team]} {100 - ball_on}"
+
+
+def quarter_text(quarter: int) -> str:
+    return "OT" if quarter >= 5 else f"Q{quarter}"
+
+
+def play_by_play(events: list[Event], abbrevs: tuple[str, str]) -> list[str]:
+    lines = []
+    for e in events:
+        stamp = f"{quarter_text(e.quarter)} {clock_text(e.clock)}"
+        if e.kind == EventKind.PLAY and e.down:
+            situation = (
+                f"{e.down}-{e.distance} "
+                f"{spot_text(e.ball_on, e.team, abbrevs)} ({abbrevs[e.team]})"
+            )
+            lines.append(f"{stamp}  {situation}  {e.text}")
+        else:
+            lines.append(f"{stamp}  {e.text}")
+    return lines

@@ -36,17 +36,24 @@ Docs, linked from the project). In short:
 
 ## Development
 
-Needs [uv](https://docs.astral.sh/uv/) (it installs Python 3.14) and, for
-the database tests, Docker or a local Postgres.
+Needs [uv](https://docs.astral.sh/uv/) (it installs Python 3.15) and, for
+the database tests, a Postgres. The football databases can live on the same
+Postgres server as the baseball sim's.
 
 ```bash
 cp .env.example .env
-docker compose up -d db           # local Postgres with football_gm and football_gm_test
+createdb football_gm && createdb football_gm_test
 uv sync --extra dev
 uv run pytest                     # tests marked "db" skip without DATABASE_TEST_URL
 uv run ruff check src tests && uv run ruff format --check .
-uv run uvicorn src.api.main:app --reload   # then open http://localhost:8000/health
+uv run python -m src.api          # then open http://localhost:8100/health
+uv run python -m src.game         # sim one stub game: play-by-play and box score
+uv run python -m src.game --games 10000   # rule check over many games
 ```
+
+The dev server runs on port 8100 (`API_PORT` in `.env`), since 8000 is often
+taken. Without a local Postgres, `docker compose up -d db` starts one on port
+5433 (`FOOTBALL_DB_PORT`); see `.env.example` for the URLs to use with it.
 
 CI (`.github/workflows/tests.yml`) runs lint, the format check and every
 test, including the database tests against Postgres 17, on each push to
