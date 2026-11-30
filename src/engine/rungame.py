@@ -103,6 +103,7 @@ class RunPlaySim(PassPlaySim):
         self.reads = []
         self.zone_jitter = {}
         self._setup_defense_roles()
+        self._blow_fits()
         self._assign_run_blocks()
 
     def _setup_defense_roles(self) -> None:
@@ -429,6 +430,8 @@ class RunPlaySim(PassPlaySim):
         if j in self.attackers:
             if self._fooled(j):
                 return self._rush_lane(j), 1.0
+            if self._wrong_way(j) and _dist(self._goal(j), here) > 2.5:
+                return self._wrong_spot(j), 1.0
             if self.phase == "run":
                 # Play the gap until the ball declares itself, then chase.
                 c = self.carrier
@@ -446,6 +449,8 @@ class RunPlaySim(PassPlaySim):
             # Get a step into the backfield, then squeeze toward the ball.
             return np.array([max(here[0] - 3.0, -1.8), y]), 1.0
         if j in self.fillers:
+            if self._wrong_way(j) and self.phase != "run":
+                return self._wrong_spot(j), 0.9  # his first step is the wrong way
             if not read:
                 return here, 0.0
             if self.phase == "run" and self.carrier >= 0:
@@ -453,6 +458,8 @@ class RunPlaySim(PassPlaySim):
                 cp = self.perceived(j, c)
                 if cp[0] > -1.0 or _dist(cp, here) < 3.5:
                     return super()._decide_run_phase(j)
+            if self._wrong_way(j):
+                return self._wrong_spot(j), 0.9
             # Scrape: shuffle with the ball at linebacker depth, inside-out on
             # it, and fill downhill only once he commits to a hole.
             goal = self._goal(j)
@@ -646,6 +653,8 @@ class RunPlaySim(PassPlaySim):
             ):
                 block *= 1.3
             drift = 0.05 + (shed - block) * 0.025
+            if self._wrong_way(j):
+                drift -= 0.5  # fighting into the wrong gap: easy to wall off
             if self.carrier >= 0 and _dist(self.pos[j], goal) < 2.0:
                 drift += 0.4  # the ball is right there: he reaches for it
             m = self.meter[j] + drift * DT + 0.35 * math.sqrt(DT) * self.rng.normal()

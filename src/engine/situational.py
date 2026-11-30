@@ -35,6 +35,8 @@ DOWN_AT = 0.7  # the QB is on a knee, or the ball is in the turf, by now
 class ClockPlaySim(PassPlaySim):
     """A kneel-down or a spike. Build it, call run(), read result and replay."""
 
+    blunders = False  # nothing to blow
+
     def __init__(
         self,
         kind: str,
