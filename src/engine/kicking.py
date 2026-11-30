@@ -48,8 +48,8 @@ class Flight:
     """A kicked ball's whole path, worked out at launch.
 
     The ball flies under gravity and drag until it comes down. A ball that
-    is let go bounces (``bounce=True``) and then rolls to a stop. Wind, from
-    the weather, will push it through the drag term.
+    is let go bounces (``bounce=True``) and then rolls to a stop. Wind
+    (``wind``, yards a second along x and y) works through the drag term.
     """
 
     def __init__(
@@ -61,17 +61,22 @@ class Flight:
         rng: np.random.Generator | None = None,
         bounce: bool = False,
         catch_z: float = 0.0,
+        wind: tuple[float, float] = (0.0, 0.0),
     ):
         self.launch_t = launch_t
         kx, kz = drag
+        wx, wy = wind
         x, y, z = start
         vx, vy, vz = velocity
         t = launch_t
         pts = [(t, x, y, z)]
         while True:
-            speed = math.sqrt(vx * vx + vy * vy + vz * vz)
-            vx -= kx * speed * vx * FLIGHT_DT
-            vy -= kx * speed * vy * FLIGHT_DT
+            # Drag acts on the ball's speed through the air, not over the
+            # ground: a ball going with the wind feels less of it.
+            rx, ry = vx - wx, vy - wy
+            speed = math.sqrt(rx * rx + ry * ry + vz * vz)
+            vx -= kx * speed * rx * FLIGHT_DT
+            vy -= kx * speed * ry * FLIGHT_DT
             vz -= (GRAVITY + kz * speed * vz) * FLIGHT_DT
             x += vx * FLIGHT_DT
             y += vy * FLIGHT_DT
@@ -353,6 +358,10 @@ class KickPlaySim(PassPlaySim):
     def i(self, team: int, slot: str) -> int:
         return self.index[(team, slot)]
 
+    @property
+    def wind(self) -> tuple[float, float]:
+        return self.conditions.wind
+
     def unit(self, team: int) -> range:
         return range(0, 11) if team == OFFENSE else range(11, 22)
 
@@ -598,6 +607,7 @@ class KickPlaySim(PassPlaySim):
             0.014
             * (0.5 + force)
             * (60 / max(self.skill(carrier, Skill.BALL_SECURITY), 1))
+            * self.conditions.ball_security
         )
         if self.rng.random() < p:
             lost = self.rng.random() < 0.5
@@ -688,7 +698,9 @@ class FieldGoalSim(KickPlaySim):
         hands = self.skill(self.holder, Skill.HANDS)
         self.kick_t = 1.27 + self.rng.normal(0, 0.03)
         self.bad_hold = (
-            self.rng.random() < 0.002 + (100 - snap) * 0.0001 + (100 - hands) * 0.00005
+            self.rng.random()
+            < (0.002 + (100 - snap) * 0.0001 + (100 - hands) * 0.00005)
+            * self.conditions.bad_snap
         )
         if self.bad_hold:
             self.kick_t += self.rng.uniform(0.25, 0.6)
@@ -754,10 +766,11 @@ class FieldGoalSim(KickPlaySim):
         k = self.kicker
         power = self.skill(k, Skill.KICK_POWER)
         acc = self.skill(k, Skill.KICK_ACCURACY)
-        speed = kick_speed(power) * self.rng.normal(1.0, 0.022)
+        speed = kick_speed(power) * self.conditions.kick_factor
+        speed *= self.rng.normal(1.0, 0.022)
         angle = self.rng.normal(41.0, 1.6)
         spread = 1.75 + (100 - acc) * 0.02
-        miss = self.rng.normal(0.0, spread)
+        miss = self.rng.normal(self._aim_off(speed, angle), spread)
         mishit = 0.006 + (100 - acc) * 0.0002 + (0.08 if self.bad_hold else 0.0)
         if self.rng.random() < mishit:
             miss = self.rng.normal(0.0, 6.0)
@@ -769,12 +782,31 @@ class FieldGoalSim(KickPlaySim):
             speed * math.cos(a) * math.sin(h),
             speed * math.sin(a),
         )
-        self.ball = Flight((self.spot[0], self.spot[1], 0.15), v, self.t, FG_DRAG)
+        self.ball = Flight(
+            (self.spot[0], self.spot[1], 0.15), v, self.t, FG_DRAG, wind=self.wind
+        )
         self.phase = "air"
         self.event("Kick is up")
         cross = self.ball.crossing(self.plane)
         self.judge_t = cross[0] if cross else self.ball.land_t
         self.cross = cross
+
+    def _aim_off(self, speed: float, angle: float) -> float:
+        """Degrees the kicker aims off center to play a crosswind: he reads
+        most of it, not all."""
+        if self.wind == (0.0, 0.0):
+            return 0.0
+        a = math.radians(angle)
+        f = Flight(
+            (self.spot[0], self.spot[1], 0.15),
+            (speed * math.cos(a), 0.0, speed * math.sin(a)),
+            0.0,
+            FG_DRAG,
+            wind=self.wind,
+        )
+        cross = f.crossing(self.plane)
+        drift = cross[1] if cross else float(f.land[1])
+        return -math.degrees(math.atan2(drift * 0.75, self.plane - self.spot[0]))
 
     def _judge(self) -> None:
         cross = self.cross
@@ -911,7 +943,10 @@ class PuntSim(KickPlaySim):
             return
         snap = self.skill(self.snapper, Skill.SNAPPING)
         self.kick_t = 2.05 + self.rng.normal(0, 0.06)
-        if self.rng.random() < 0.004 + (100 - snap) * 0.0002:
+        if (
+            self.rng.random()
+            < (0.004 + (100 - snap) * 0.0002) * self.conditions.bad_snap
+        ):
             self.kick_t += self.rng.uniform(0.4, 0.9)
             self.event("Bad snap")
         self.catch_t = 0.78
@@ -1118,7 +1153,8 @@ class PuntSim(KickPlaySim):
         p = self.punter
         power = self.skill(p, Skill.PUNT_POWER)
         acc = self.skill(p, Skill.PUNT_ACCURACY)
-        speed = punt_speed(power) * self.rng.normal(1.0, 0.035)
+        speed = punt_speed(power) * self.conditions.kick_factor
+        speed *= self.rng.normal(1.0, 0.035)
         angle = self.rng.normal(57.0, 2.5)
         aim = 0.0
         kick_x = float(self.pos[p][0]) + 0.8
@@ -1143,7 +1179,9 @@ class PuntSim(KickPlaySim):
             speed * math.sin(a),
         )
         start = (kick_x, float(self.pos[p][1]), 1.0)
-        self.ball = Flight(start, v, self.t, PUNT_DRAG, self.rng, bounce=True)
+        self.ball = Flight(
+            start, v, self.t, PUNT_DRAG, self.rng, bounce=True, wind=self.wind
+        )
         self.phase = "air"
         self.event("Punt away")
         self.field_t = self.ball.land_t
@@ -1161,6 +1199,7 @@ class PuntSim(KickPlaySim):
             (speed * math.cos(a), 0.0, speed * math.sin(a)),
             0.0,
             PUNT_DRAG,
+            wind=self.wind,
         )
         return float(f.land[0])
 
@@ -1221,6 +1260,7 @@ class PuntSim(KickPlaySim):
         fc_at = 2.2 + (aware - 50) * 0.02 + self.rng.normal(0, 1.2)
         fair = cov < fc_at
         muff = 0.006 * (60 / max(hands, 1)) ** 2 * (1.6 if cov < 3 else 1.0)
+        muff *= self.conditions.ball_security
         if self.rng.random() < muff:
             self.muffed = True
             self.event("Muffed!")

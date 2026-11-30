@@ -69,7 +69,7 @@ class StubResolver:
             return self._punt(s.ball_on)
         if t == PlayType.FIELD_GOAL:
             good = self.rng.random() < field_goal_probability(
-                game.field_goal_distance(s.ball_on)
+                game.effective_fg_distance(s.ball_on)
             )
             outcome = Outcome.FIELD_GOAL_GOOD if good else Outcome.FIELD_GOAL_MISSED
             return PlayResult(outcome, play_time=5.0)

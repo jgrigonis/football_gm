@@ -22,6 +22,8 @@ from src.game.calls import (
     Tempo,
 )
 from src.game.events import Event, EventKind, clock_text, spot_text
+from src.engine.conditions import PlayConditions
+from src.game.weather import INDOORS, Weather
 from src.game.rules import NFL_2025, RuleSet
 from src.game.ai.models import expected_points as position_value
 from src.game.state import ClockStatus, GameState, Phase
@@ -126,8 +128,10 @@ class Game:
         rules: RuleSet = NFL_2025,
         seed: int = 0,
         abbrevs: tuple[str, str] = ("HOME", "AWAY"),
+        weather: Weather = INDOORS,
     ):
         self.coaches = coaches
+        self.weather = weather
         self.resolver = resolver
         self.rules = rules
         self.abbrevs = abbrevs
@@ -530,6 +534,26 @@ class Game:
 
     def field_goal_distance(self, ball_on: int) -> int:
         return 100 - ball_on + self.rules.fg_snap_depth + self.rules.end_zone_depth
+
+    def attack_sign(self) -> int:
+        """1 if the team with the ball is going toward the end zone the
+        home team attacks in the 1st quarter, -1 the other way. Ends swap
+        each quarter; overtime starts like the 1st."""
+        s = self.state
+        sign = 1 if s.quarter % 2 == 1 else -1
+        return sign if s.possession == 0 else -sign
+
+    def conditions(self, rng=None) -> PlayConditions:
+        """The weather on the next snap, as the engine feels it."""
+        return self.weather.conditions(self.attack_sign(), rng)
+
+    def effective_fg_distance(self, ball_on: int) -> int:
+        """The field goal as long as it plays today: a wind in the kicker's
+        face or a cold day adds yards, a wind at his back takes some off.
+        What coaches use to judge range."""
+        c = self.conditions()
+        extra = -1.2 * c.wind[0] + (1.0 - c.kick_factor) * 120 + 2.0 * c.wet
+        return round(self.field_goal_distance(ball_on) + extra)
 
     @staticmethod
     def _spot(r: PlayResult) -> int:

@@ -10,6 +10,7 @@ from src.engine.resolver import PlayEngineResolver
 from src.game.events import Event, EventKind, clock_text
 from src.game.game import Game
 from src.game.ai.coordinator import Coordinator
+from src.game.weather import sample_game_weather
 
 # Stand-in clubs until teams exist: (abbreviation, name, kit colour).
 TEAMS = (("HAR", "Harbor", "#0f6f80"), ("RDG", "Ridge", "#b3202a"))
@@ -19,6 +20,7 @@ TEAMS = (("HAR", "Harbor", "#0f6f80"), ("RDG", "Ridge", "#b3202a"))
 class SimmedGame:
     seed: int
     game: Game
+    stadium: str = ""
 
     @property
     def plays(self) -> list[Event]:
@@ -26,14 +28,16 @@ class SimmedGame:
 
 
 def sim_game(seed: int) -> SimmedGame:
-    """A full game in the play engine, every snap from scrimmage recorded."""
+    """A full game in the play engine, every play recorded."""
+    stadium, _, weather = sample_game_weather(seed)
     game = Game(
         (Coordinator(seed * 2 + 1), Coordinator(seed * 2 + 2)),
         PlayEngineResolver(seed),
         seed=seed,
         abbrevs=(TEAMS[0][0], TEAMS[1][0]),
+        weather=weather,
     ).play()
-    return SimmedGame(seed, game)
+    return SimmedGame(seed, game, stadium.name)
 
 
 def game_dict(sg: SimmedGame) -> dict:
@@ -69,6 +73,12 @@ def game_dict(sg: SimmedGame) -> dict:
         "seed": sg.seed,
         "teams": [{"abbrev": a, "name": n, "color": c} for a, n, c in TEAMS],
         "final": [final[0], final[1]],
+        "stadium": sg.stadium,
+        "weather": {
+            "text": sg.game.weather.describe(),
+            "sky": sg.game.weather.sky.value,
+            "intensity": sg.game.weather.intensity,
+        },
         "plays": plays,
     }
 

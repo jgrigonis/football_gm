@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from src.engine.conditions import CALM, PlayConditions
 from src.engine.players import Lineup, Player, Skill
 from src.engine.defense import DefenseCall, Zone, set_defense
 from src.engine.formations import OL, mirrored
@@ -92,6 +93,8 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
     FALL = (0.45, 0.35)
     # Log-odds of an even tackle attempt succeeding.
     TACKLE_BASE = 2.8
+    # The weather on this play; the resolver sets it before run().
+    conditions: PlayConditions = CALM
 
     def __init__(
         self,
@@ -673,7 +676,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
                 want = to / d * speed
             dv = want - self.vel[i]
             agility = 0.7 + 0.006 * self.skill(i, Skill.AGILITY)
-            limit = self.accel[i] * agility * DT
+            limit = self.accel[i] * agility * DT * self.conditions.footing
             n = math.hypot(dv[0], dv[1])
             if n > limit:
                 dv *= limit / n
@@ -1016,7 +1019,9 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
         sd += max(0.0, dist - 15) * 0.02  # the long ball sprays more
         if self.under_pressure:
             sd *= 1.0 + (100 - self.skill(qb, Skill.COMPOSURE)) * 0.01
+        sd = math.hypot(sd, self.conditions.throw_scatter(dist))
         aim = aim + self.rng.normal(0, sd, 2)
+        aim = aim + np.array(self.conditions.pass_drift(flight))
         dist = _dist(aim, self.pos[qb])
         flight = dist / self._ball_speed(dist)
         self.ball = Ball(
@@ -1097,6 +1102,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
             return
         p = 0.98 - 0.15 * (d_r / reach_r) ** 2
         p *= (self.skill(r, Skill.HANDS) / 60) ** 0.3
+        p *= self.conditions.hands
         contested = any(_dist(self.pos[j], self.pos[r]) < 1.3 for j in range(11, 22))
         if contested:
             p *= 0.93 * (self.skill(r, Skill.CONTESTED_CATCH) / 60) ** 0.3
@@ -1219,6 +1225,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
             0.014
             * (0.5 + force)
             * (60 / max(self.skill(carrier, Skill.BALL_SECURITY), 1))
+            * self.conditions.ball_security
         )
         if self.rng.random() < p:
             lost = self.rng.random() < 0.5

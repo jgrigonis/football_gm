@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 
 from src.engine.resolver import PlayEngineResolver
+from src.game.weather import sample_game_weather
 from src.game.boxscore import box_score
 from src.game.events import EventKind
 from src.game.game import Game
@@ -68,7 +69,10 @@ def league_stats(
     for g_seed in range(seed, seed + games):
         make = COACHES[coach]
         coaches = (make(g_seed * 3 + 1), make(g_seed * 3 + 2))
-        game = Game(coaches, PlayEngineResolver(g_seed), seed=g_seed).play()
+        _, _, weather = sample_game_weather(g_seed)
+        game = Game(
+            coaches, PlayEngineResolver(g_seed), seed=g_seed, weather=weather
+        ).play()
         teams += box_score(game.events, game.time_of_possession)
         plays = [e for e in game.events if e.kind == EventKind.PLAY]
         for k, e in enumerate(plays):
