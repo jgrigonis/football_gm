@@ -7,6 +7,7 @@ runs in the play engine.
 
 import numpy as np
 
+from src.engine.conditions import CALM, PlayConditions
 from src.engine.engine import PassPlaySim
 from src.engine.rungame import RunPlaySim
 from src.engine.kicking import FieldGoalSim, PuntSim
@@ -62,11 +63,15 @@ class PlayEngineResolver:
     def resolve(self, game, offense: OffenseCall, defense: DefenseCall) -> PlayResult:
         s = game.state
         kind = offense.play_type
+        # The day's weather; a bare game state (as in some tests) is calm.
+        weather = getattr(game, "conditions", None)
+        conditions = weather(self.rng) if weather else CALM
         kick = self._kick(game, kind, offense.play_name)
         if kick is not None:
+            kick.conditions = conditions
             result, _ = kick.run()
             self.plays_run += 1
-            return result
+            return _stamp(result, conditions)
         scrimmage = s.phase == Phase.SCRIMMAGE and kind in _SCRIMMAGE
         two_point = s.phase == Phase.TRY and kind == PlayType.TWO_POINT
         if not (scrimmage or two_point):
@@ -90,7 +95,9 @@ class PlayEngineResolver:
             play = self._play(offense.play_name, kind, s, two_point)
             sim_class = RunPlaySim if isinstance(play, RunPlay) else PassPlaySim
             sim = sim_class(play, *args, mirror=mirror)
+        sim.conditions = conditions
         result, _ = sim.run()
+        result = _stamp(result, conditions)
         self.plays_run += 1
         if two_point:
             return _try_result(result, 100 - ball_on)
@@ -202,3 +209,15 @@ class PassOnlyCoach:
 
     def __getattr__(self, name):
         return getattr(self.coach, name)
+
+
+def _stamp(result: PlayResult, c: PlayConditions) -> PlayResult:
+    """Note the play's weather on its replay, for the viewer."""
+    if result.replay is not None:
+        result.replay.conditions = {
+            "wind": [round(c.wind[0], 2), round(c.wind[1], 2)],
+            "temperature": c.temperature,
+            "wet": c.wet,
+            "snow": c.snow,
+        }
+    return result

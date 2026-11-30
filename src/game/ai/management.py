@@ -106,7 +106,7 @@ class GameManagement:
         failed = self._after(s, team, ball_on=100 - s.ball_on, **flip)
         options = {None: p * made + (1 - p) * failed}
         # Field goal.
-        if field_goal_probability(game.field_goal_distance(s.ball_on)) > 0.02:
+        if field_goal_probability(game.effective_fg_distance(s.ball_on)) > 0.02:
             miss = self._after(s, team, ball_on=max(20, 100 - (s.ball_on - 7)), **flip)
             options[PlayType.FIELD_GOAL] = self._field_goal_value(
                 game, s, team, s.ball_on, miss
@@ -118,7 +118,7 @@ class GameManagement:
         return options
 
     def _field_goal_value(self, game, s, team, ball_on, miss) -> float:
-        make = field_goal_probability(game.field_goal_distance(ball_on))
+        make = field_goal_probability(game.effective_fg_distance(ball_on))
         good = self._after(s, team, score=self._scored(s, team, 3), phase=Phase.KICKOFF)
         return make * good + (1 - make) * miss
 

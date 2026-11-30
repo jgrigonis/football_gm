@@ -33,7 +33,7 @@ class SimpleCoach:
         return self.late(s, 180) and s.lead(team) <= 0
 
     def in_fg_range(self, game: Game) -> bool:
-        return game.field_goal_distance(game.state.ball_on) <= FG_MAX_DISTANCE
+        return game.effective_fg_distance(game.state.ball_on) <= FG_MAX_DISTANCE
 
     def can_kneel_out(self, game: Game, team: int) -> bool:
         s = game.state

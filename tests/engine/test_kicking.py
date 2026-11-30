@@ -7,6 +7,7 @@ from src.engine.kicking import (
     Flight,
     PuntSim,
     FG_DRAG,
+    PUNT_DRAG,
 )
 from src.engine.players import DEFENSE_SLOTS, OFFENSE_SLOTS, Skill, identical_lineup
 from src.engine.resolver import PlayEngineResolver
@@ -160,3 +161,41 @@ def test_kicks_in_a_game_run_in_the_play_engine():
         if e.kind == EventKind.PLAY and e.replay is not None
     }
     assert {"punt", "pat_kick"} <= kinds
+
+
+def _rate_in(distance, conditions, n=120):
+    good = 0
+    for seed in range(n):
+        sim = FieldGoalSim(
+            OFFENSE, DEFENSE, 117 - distance, np.random.default_rng(seed)
+        )
+        sim.conditions = conditions
+        r, _ = sim.run()
+        good += r.outcome == Outcome.FIELD_GOAL_GOOD
+    return good / n
+
+
+def test_wind_and_cold_change_a_kickers_range():
+    from src.engine.conditions import MPH, PlayConditions
+
+    wind = 15 * MPH * 0.6
+    calm = _rate_in(54, PlayConditions())
+    behind = _rate_in(54, PlayConditions(wind=(wind, 0.0)))
+    facing = _rate_in(54, PlayConditions(wind=(-wind, 0.0)))
+    cold = _rate_in(54, PlayConditions(temperature=10))
+    assert facing < calm - 0.12 and behind >= calm - 0.03
+    assert cold < calm
+    # A crosswind is played, mostly: still makes most of the short ones.
+    across = _rate_in(35, PlayConditions(wind=(0.0, wind)))
+    assert across > 0.8
+
+
+def test_the_wind_carries_a_punt():
+    def carry(wind):
+        v = 33.0
+        f = Flight((0, 0, 1.0), (v * 0.545, 0.0, v * 0.839), 0.0, PUNT_DRAG, wind=wind)
+        return f.land[0], f.land[1]
+
+    calm, behind, facing = carry((0.0, 0.0)), carry((4.0, 0.0)), carry((-4.0, 0.0))
+    assert behind[0] > calm[0] + 3 and facing[0] < calm[0] - 3
+    assert carry((0.0, 4.0))[1] > 2  # a crosswind drifts it

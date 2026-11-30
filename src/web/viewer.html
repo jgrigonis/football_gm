@@ -30,6 +30,9 @@ body{background:var(--bg);color:var(--ink);font:15px/1.4 Barlow,system-ui,sans-s
 .bug .poss::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--gold)}
 .bug .clk{padding:6px 12px;border-left:1px solid var(--line);display:flex;align-items:center;gap:10px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .bug .dd{color:var(--gold)}
+.bug .wx{padding:6px 12px;font-size:15px;border-left:1px solid var(--line);display:flex;align-items:center;color:var(--quiet);font-weight:500;white-space:nowrap}
+.bug .wx[hidden]{display:none}
+@media(max-width:1180px){.bug .wx{display:none}}
 #banner{position:fixed;top:calc(112px + env(safe-area-inset-top,0px));left:50%;transform:translate(-50%,-8px);opacity:0;transition:opacity .35s,transform .35s;border-top:3px solid var(--gold);padding:8px 18px;text-align:center;font-family:'Barlow Condensed',sans-serif;width:max-content;max-width:min(620px,calc(100% - 32px));pointer-events:none}
 #banner.on{opacity:1;transform:translate(-50%,0)}
 #banner .big{font-size:26px;font-weight:800;line-height:1.1}
@@ -74,6 +77,7 @@ button[aria-pressed=true]{background:var(--gold);color:#1b1404;border-color:var(
   <div class="tm t0"><span id="ab0">HOME</span> <b id="sc0">0</b></div>
   <div class="tm t1"><span id="ab1">AWAY</span> <b id="sc1">0</b></div>
   <div class="clk"><span id="qtr">1ST</span><span id="clock">15:00</span><span class="dd" id="dd"></span></div>
+  <div class="wx" id="wx" hidden></div>
 </div>
 <div id="banner" class="glass" role="status"><div class="big" id="bBig"></div><div class="sub" id="bSub"></div></div>
 <div class="dock glass">
@@ -316,6 +320,73 @@ apron.rotation.x = -PI / 2; apron.position.set(0, -0.02, 50); apron.receiveShado
     scene.add(g);
   }
 }
+/* ================= WEATHER ================= */
+// Rain or snow falls in a box that follows the play; streamers on top of the
+// uprights blow with the wind. Per play, the wind comes in play coordinates
+// (x downfield for the offense, y across): in the scene that is +z and -x.
+const WX = { sky: 'indoors', amt: 0, wind: [0, 0], streamers: [] };
+const PRECIP_N = 2600, PBOX = { w: 70, h: 26, d: 70 };
+const precipGeo = new THREE.BufferGeometry();
+const precipPos = new Float32Array(PRECIP_N * 3);
+{ let seed = 11; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  for (let k = 0; k < PRECIP_N; k++) { precipPos[3 * k] = (rnd() - 0.5) * PBOX.w; precipPos[3 * k + 1] = rnd() * PBOX.h; precipPos[3 * k + 2] = (rnd() - 0.5) * PBOX.d; } }
+precipGeo.setAttribute('position', new THREE.BufferAttribute(precipPos, 3));
+const flake = (() => { const c = document.createElement('canvas'); c.width = c.height = 32; const g = c.getContext('2d'); const r = g.createRadialGradient(16, 16, 0, 16, 16, 16); r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(0.5, 'rgba(255,255,255,.6)'); r.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = r; g.fillRect(0, 0, 32, 32); return new THREE.CanvasTexture(c); })();
+const precipMat = new THREE.PointsMaterial({ color: 0xcfe3f2, size: 0.09, map: flake, transparent: true, opacity: 0.7, depthWrite: false });
+const precip = new THREE.Points(precipGeo, precipMat); precip.frustumCulled = false; precip.visible = false; scene.add(precip);
+for (const z of [-10, 110]) for (const sx of [-1, 1]) {
+  const geo = new THREE.PlaneGeometry(1.6, 0.16, 6, 1); geo.translate(0.8, 0, 0);
+  const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xff6a1a, side: THREE.DoubleSide, roughness: 0.8 }));
+  m.position.set(sx * 18.5 / 6, 10 / 3 + 35 / 3 - 0.15, z); m.visible = false; scene.add(m);
+  WX.streamers.push({ m, base: Float32Array.from(geo.attributes.position.array) });
+}
+function setWeather(game) {
+  const w = game.weather || { sky: 'indoors', intensity: 0, text: '' };
+  WX.sky = w.sky; WX.amt = w.intensity || 0;
+  const wet = WX.sky === 'rain' || WX.sky === 'snow';
+  precip.visible = wet;
+  precipMat.size = WX.sky === 'snow' ? 0.26 : 0.09;
+  precipMat.color.set(WX.sky === 'snow' ? 0xffffff : 0xb8d4ea);
+  precipMat.opacity = WX.sky === 'snow' ? 0.9 : 0.55;
+  const outside = WX.sky !== 'indoors';
+  for (const s of WX.streamers) s.m.visible = outside;
+  if (wet) { const grey = new THREE.Color(0x8fc3e3).lerp(new THREE.Color(0x8a939b), 0.4 + 0.5 * WX.amt); scene.background = grey; scene.fog.color = grey; scene.fog.near = 60 - 30 * WX.amt; scene.fog.far = 240 - 90 * WX.amt; }
+  $('wx').hidden = !w.text; $('wx').textContent = w.text;
+  if (game.stadium) $('wx').title = game.stadium;
+}
+function stepWeather(dt, ms, at) {
+  const wz = WX.wind[0], wx = -WX.wind[1];
+  if (precip.visible) {
+    const snow = WX.sky === 'snow', fall = snow ? 2.2 : 16, n = Math.round(PRECIP_N * (0.25 + 0.75 * WX.amt));
+    precipGeo.setDrawRange(0, n);
+    const drift = snow ? 1.0 : 0.6;
+    for (let k = 0; k < n; k++) {
+      let x = precipPos[3 * k] + wx * drift * dt + (snow ? Math.sin(ms / 700 + k) * 0.4 * dt : 0);
+      let y = precipPos[3 * k + 1] - fall * dt;
+      let z = precipPos[3 * k + 2] + wz * drift * dt;
+      if (y < 0) y += PBOX.h;
+      x = ((x + PBOX.w / 2) % PBOX.w + PBOX.w) % PBOX.w - PBOX.w / 2;
+      z = ((z + PBOX.d / 2) % PBOX.d + PBOX.d) % PBOX.d - PBOX.d / 2;
+      precipPos[3 * k] = x; precipPos[3 * k + 1] = y; precipPos[3 * k + 2] = z;
+    }
+    precipGeo.attributes.position.needsUpdate = true;
+    precip.position.set(at.x, 0, at.z);
+  }
+  const speed = Math.hypot(wx, wz), heading = Math.atan2(-wz, wx);
+  for (const s of WX.streamers) {
+    if (!s.m.visible) continue;
+    // Hangs down in still air, streams out level in a stiff wind.
+    const lift = Math.min(1, speed / 5);
+    s.m.rotation.set(0, heading, -(1 - lift) * 1.35);
+    const pos = s.m.geometry.attributes.position;
+    for (let v = 0; v < pos.count; v++) {
+      const bx = s.base[3 * v];
+      pos.array[3 * v + 1] = s.base[3 * v + 1] + Math.sin(ms / 120 - bx * 3) * 0.06 * bx * (0.3 + lift);
+    }
+    pos.needsUpdate = true;
+  }
+}
+
 const tvLine = col => { const m = new THREE.Mesh(new THREE.PlaneGeometry(W, 0.22), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.85, depthWrite: false })); m.rotation.x = -PI / 2; m.position.y = 0.015; scene.add(m); return m; };
 const losLine = tvLine(0x2f7bff), fdLine = tvLine(0xffd21f);
 {
@@ -497,6 +568,7 @@ async function loadPlay(i) {
   clearFigures();
   const offense = meta.team ?? 0;
   cur = { i, meta, R, track: R ? buildTrack(R, meta) : null };
+  WX.wind = (R && R.conditions && R.conditions.wind) || [0, 0];
   if (R) figs = R.players.map(p => makePlayer(p, p.team === 0 ? offense : 1 - offense));
   fieldG.rotation.y = offense === 0 ? 0 : PI;
   losLine.position.z = meta.ball_on; losLine.visible = !!meta.down;
@@ -547,6 +619,7 @@ function frame(ms) {
   camera.fov = lerp(camera.fov, wide, k); camera.updateProjectionMatrix();
   camera.position.copy(camPos); camera.lookAt(camLook); snapCam = false;
   sun.position.set(b.x - 30, 60, b.z + 10); sun.target.position.set(b.x, 0, b.z);
+  stepWeather(dt, ms, b);
   renderer.render(scene, camera);
   hud();
 }
@@ -588,7 +661,8 @@ function buildList() {
     list.appendChild(b);
   }
   const t = GAME.teams;
-  $('final').textContent = `Final: ${t[0].abbrev} ${GAME.final[0]}, ${t[1].abbrev} ${GAME.final[1]}`;
+  const wx = GAME.weather && GAME.weather.text ? ` · ${GAME.stadium ? GAME.stadium + ', ' : ''}${GAME.weather.text}` : '';
+  $('final').textContent = `Final: ${t[0].abbrev} ${GAME.final[0]}, ${t[1].abbrev} ${GAME.final[1]}${wx}`;
 }
 const fromHash = () => { const m = /^#play-(\d+)$/.exec(location.hash); return m ? Number(m[1]) : null; };
 addEventListener('hashchange', () => { const i = fromHash(); if (i !== null && GAME.plays[i] && (!cur || cur.i !== i)) loadPlay(i); });
@@ -617,7 +691,7 @@ requestAnimationFrame(frame);
 loadGame().then(g => {
   GAME = g;
   $('ab0').textContent = g.teams[0].abbrev; $('ab1').textContent = g.teams[1].abbrev;
-  drawField(g.teams); makeKits(g.teams); buildList();
+  drawField(g.teams); makeKits(g.teams); buildList(); setWeather(g);
   $('load').hidden = true;
   const q = new URLSearchParams(location.search), camQ = q.get('cam'); if (camQ && cams[camQ]) setCam(camQ);
   const h = fromHash();

@@ -37,6 +37,9 @@ class Replay:
     frames: list[Frame] = field(default_factory=list)
     events: list[tuple[float, str]] = field(default_factory=list)
     summary: str = ""
+    # The weather on the play: wind (x, y yards a second, play coordinates),
+    # temperature, wet and snow, for the viewer's rain, snow and streamers.
+    conditions: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -57,4 +60,5 @@ class Replay:
             ],
             "events": [{"t": t, "text": text} for t, text in self.events],
             "summary": self.summary,
+            "conditions": self.conditions,
         }

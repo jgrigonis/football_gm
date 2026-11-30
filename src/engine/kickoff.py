@@ -328,7 +328,8 @@ class KickoffSim(KickPlaySim):
                 self.skill(k, Skill.PUNT_POWER),
                 self.skill(k, Skill.PUNT_ACCURACY),
             )
-            speed = punt_speed(power) * self.rng.normal(1.0, 0.035)
+            speed = punt_speed(power) * self.conditions.kick_factor
+            speed *= self.rng.normal(1.0, 0.035)
             angle, drag, z0 = self.rng.normal(55.0, 2.5), PUNT_DRAG, 1.0
             miss = self.rng.normal(0, 3.0 + (100 - acc) * 0.05)
         else:
@@ -340,9 +341,10 @@ class KickoffSim(KickPlaySim):
             # Aim inside the 10 with hang time; a big leg can't help putting
             # some into the end zone.
             target = self.goal_x + self.rng.normal(-1.0, 3.0)
-            speed = min(
-                self._speed_for(target, angle), kick_speed(power) * 1.12
-            )  # off a tee, with a run-up
+            # Off a tee with a run-up he has more leg than on a field goal;
+            # he plays the wind to land it where he wants.
+            most = kick_speed(power) * 1.12 * self.conditions.kick_factor
+            speed = min(self._speed_for(target, angle), most)
             speed *= self.rng.normal(1.0, 0.035 + (100 - acc) * 0.0003)
             miss = self.rng.normal(0, 3.0 + (100 - acc) * 0.04)
         a, h = math.radians(angle), math.radians(miss)
@@ -352,7 +354,9 @@ class KickoffSim(KickPlaySim):
             speed * math.sin(a),
         )
         start = (0.0, 0.0, z0)
-        self.ball = Flight(start, v, self.t, drag, self.rng, bounce=True)
+        self.ball = Flight(
+            start, v, self.t, drag, self.rng, bounce=True, wind=self.wind
+        )
         self.phase = "air"
         self.event("Kick away")
         if self.kind == "safety":
@@ -372,6 +376,7 @@ class KickoffSim(KickPlaySim):
                 (mid * math.cos(a), 0.0, mid * math.sin(a)),
                 0.0,
                 FG_DRAG,
+                wind=self.wind,
             )
             if f.land[0] < carry:
                 lo = mid
@@ -411,6 +416,7 @@ class KickoffSim(KickPlaySim):
         self._release()
         hands = self.skill(r, Skill.HANDS)
         muff = (0.004 if in_air else 0.012) * (60 / max(hands, 1)) ** 2
+        muff *= self.conditions.ball_security
         if self.rng.random() < muff:
             self.event("Muffed!")
             heading = self.rng.uniform(0, 2 * math.pi)
