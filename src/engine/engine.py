@@ -318,10 +318,21 @@ class PassPlaySim:
             return self.pos[i], 0.0  # moved with the rusher in the block step
         if r in self.free_rushers:
             return self.pos[i], 0.3
+        # Aim where he's going, not where he was: lead him by the time it
+        # takes to see him move, so an inside move doesn't leave the
+        # blocker sliding to an empty spot outside.
         rp = self.perceived(i, r)
-        target = rp + _unit(qb_pos - rp) * 1.0
-        # Kick-slide back into the pass set.
-        target[0] = min(target[0], -1.2 - 1.6 * min(self.t, 1.0))
+        rp = rp + self.perceived_vel(i, r) * self.players[i].reaction_delay
+        # Stay on his line to the QB, a yard in front of him, at least as
+        # deep as the kick-slide has got to by now. Clamping only the depth
+        # would push the spot off that line and open the inside.
+        line = qb_pos - rp
+        reach = math.hypot(line[0], line[1])
+        along = 1.0
+        depth = -1.2 - 1.6 * min(self.t, 1.0)
+        if rp[0] - along * line[0] / max(reach, 1e-6) > depth and rp[0] > qb_pos[0]:
+            along = (rp[0] - depth) / (rp[0] - qb_pos[0]) * reach
+        target = rp + line / max(reach, 1e-6) * min(along, max(reach - 0.5, 0.0))
         return target, 0.8
 
     def _decide_rusher(self, i: int) -> tuple[np.ndarray, float]:
@@ -573,6 +584,10 @@ class PassPlaySim:
                     self.engaged[r] = b
                     self.meter[r] = 0.0
                     self.body[r] = self.body[b] = Body.ENGAGED
+                elif self._got_past(r, b, qb_pos):
+                    # He beat the set before contact: nobody is blocking him.
+                    self.free_rushers.add(r)
+                    self.event(f"{self.slots[r]} beats {self.slots[b]} off the snap")
                 continue
             if release:
                 del self.engaged[r]
@@ -591,7 +606,7 @@ class PassPlaySim:
             )
             if r == self.helped and _dist(self.pos[self.helper], self.pos[r]) < 2.2:
                 block *= 1.3
-            drift = 0.28 + (rush - block) * 0.012
+            drift = 0.30 + (rush - block) * 0.012
             m = self.meter[r] + drift * DT + 0.45 * math.sqrt(DT) * self.rng.normal()
             m = max(m, -1.0)
             self.meter[r] = m
@@ -599,8 +614,8 @@ class PassPlaySim:
                 del self.engaged[r]
                 self.free_rushers.add(r)
                 self.body[r] = Body.RUNNING
-                # He wins with a move, so he comes out of it already moving.
-                self.vel[r] = _unit(qb_pos - self.pos[r]) * self.top_speed[r] * 0.6
+                # He wins with a move, so he comes out of it at full speed.
+                self.vel[r] = _unit(qb_pos - self.pos[r]) * self.top_speed[r]
                 self.body[b] = Body.STUMBLING
                 self.body_until[b] = self.t + 0.5
                 self.event(f"{self.slots[r]} beats {self.slots[b]}")
@@ -621,12 +636,17 @@ class PassPlaySim:
             self.vel[b] = step / DT
             self.pos[b] += step
 
+    def _got_past(self, r: int, b: int, qb_pos: np.ndarray) -> bool:
+        """The rusher is nearer the QB than his blocker, and close to him."""
+        to_qb_r = _dist(self.pos[r], qb_pos)
+        return to_qb_r < 3.5 and to_qb_r < _dist(self.pos[b], qb_pos) - 0.3
+
     def _sack_check(self) -> None:
         qb = self.qb
         for r in self.free_rushers:
             if self.body[r] != Body.RUNNING:
                 continue
-            if _dist(self.pos[r], self.pos[qb]) > 0.95:
+            if _dist(self.pos[r], self.pos[qb]) > 1.2:  # arm's length
                 continue
             p = self._tackle_probability(r, qb)
             if self.rng.random() < p:
