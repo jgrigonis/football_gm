@@ -1,0 +1,17 @@
+*.pyc
+__pycache__
+.DS_Store
+
+.idea/*
+*.egg-info/*
+.pytest_cache
+.ruff_cache
+.venv*
+.vscode
+.claude
+
+.coverage
+build/
+
+.env
+logs/*
