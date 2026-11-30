@@ -157,3 +157,30 @@ def test_a_full_game_of_pass_plays_runs_end_to_end():
     assert not any(e.play_type == "run" for e in plays)
     box = box_score(game.events, game.time_of_possession)
     assert [t.points for t in box] == game.state.score
+
+
+def test_no_rusher_waits_next_to_the_qb_without_a_sack():
+    """A defender at the QB's elbow is either blocked, sacks him, or the ball
+    comes out; he never just stands there (the wide end cutting inside)."""
+    lingering = 0
+    for seed in range(60):
+        for play in PASS_PLAYS:
+            _, _, replay = run(play.name, COVERAGES[seed % 3].name, seed=seed)
+            qb = next(i for i, p in enumerate(replay.players) if p["slot"] == "QB")
+            close = 0
+            for f in replay.frames:
+                if f.carrier != qb:
+                    break
+                qx, qy = f.positions[2 * qb], f.positions[2 * qb + 1]
+                near = any(
+                    p["team"] == 1
+                    and f.bodies[i] == Body.RUNNING
+                    and np.hypot(f.positions[2 * i] - qx, f.positions[2 * i + 1] - qy)
+                    < 1.3
+                    for i, p in enumerate(replay.players)
+                )
+                close = close + 1 if near else 0
+                if close * DT >= 0.4:
+                    lingering += 1
+                    break
+    assert lingering == 0

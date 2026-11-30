@@ -1,0 +1,604 @@
+<meta charset="utf-8">
+<title>Football Replay Viewer</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;800&family=Barlow:wght@500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE occasion: a game broadcast, confident and clean
+   IDEA a TV broadcast of a real simmed game: score bug, first-down line, camera switcher, play list
+   PICTURE the 3D field filling the screen, 22 players replaying the engine's play
+   COLOUR fixed stadium palette: grass greens, teal home, crimson visitors, gold accent on dark glass panels
+   TYPE Barlow Condensed for broadcast graphics + Barlow for controls
+   LAYOUT full-bleed canvas; bug top-left, dock top-right, banner top-centre, play list drawer on the right (bottom sheet on a phone) */
+:root{color-scheme:dark;--bg:#0b1418;--glass:rgba(9,18,24,.86);--line:rgba(255,255,255,.14);--ink:#f4f7f8;--quiet:#a9b8bf;--gold:#f2c14e;--home:#0f6f80;--away:#b3202a}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){color-scheme:dark}}
+:root[data-theme="dark"]{color-scheme:dark}
+:root[data-theme="light"]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 Barlow,system-ui,sans-serif;overflow:hidden}
+#stage{position:fixed;inset:0}
+#stage canvas{display:block;width:100%;height:100%}
+.glass{background:var(--glass);border:1px solid var(--line);border-radius:10px;backdrop-filter:blur(6px)}
+.bug{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));left:max(16px,env(safe-area-inset-left,0px));display:flex;align-items:stretch;overflow:hidden;font-family:'Barlow Condensed',sans-serif;font-weight:600;font-size:18px}
+.bug .tm{display:flex;align-items:center;gap:8px;padding:6px 12px}
+.bug .tm b{font-weight:800;font-size:22px;font-variant-numeric:tabular-nums}
+.bug .t0{border-left:5px solid var(--home)}
+.bug .t1{border-left:5px solid var(--away)}
+.bug .poss::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--gold)}
+.bug .clk{padding:6px 12px;border-left:1px solid var(--line);display:flex;align-items:center;gap:10px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.bug .dd{color:var(--gold)}
+#banner{position:fixed;top:calc(112px + env(safe-area-inset-top,0px));left:50%;transform:translate(-50%,-8px);opacity:0;transition:opacity .35s,transform .35s;border-top:3px solid var(--gold);padding:8px 18px;text-align:center;font-family:'Barlow Condensed',sans-serif;width:max-content;max-width:min(620px,calc(100% - 32px));pointer-events:none}
+#banner.on{opacity:1;transform:translate(-50%,0)}
+#banner .big{font-size:26px;font-weight:800;line-height:1.1}
+#banner .sub{font-size:16px;color:var(--quiet);font-weight:600}
+.dock{position:fixed;right:max(16px,env(safe-area-inset-right,0px));top:calc(12px + env(safe-area-inset-top,0px));width:min(450px,calc(100% - 32px));display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px;transition:opacity .4s}
+.dock.idle{opacity:.4}
+.dock:hover,.dock:focus-within{opacity:1}
+.row{display:flex;flex-wrap:wrap;gap:4px;align-items:center;flex:1 1 100%}
+button{font:600 13px Barlow,sans-serif;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:7px;padding:0 9px;height:32px;cursor:pointer;white-space:nowrap}
+button:hover{background:rgba(255,255,255,.08)}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,input:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+button[aria-pressed=true]{background:var(--gold);color:#1b1404;border-color:var(--gold)}
+#play{width:36px;padding:0;font-size:14px}
+#scrub{flex:1;accent-color:var(--gold);height:32px;min-width:80px}
+#time{font:600 15px 'Barlow Condensed',sans-serif;color:var(--quiet);font-variant-numeric:tabular-nums;width:3.4em;text-align:right}
+.grow{flex:1}
+#caption{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom,0px));padding:6px 14px;font:600 16px 'Barlow Condensed',sans-serif;display:flex;gap:12px;align-items:baseline;width:max-content;max-width:calc(100% - 32px)}
+#caption .pc{color:var(--quiet);white-space:nowrap}
+@media(max-width:600px){#caption.quiet{display:none}}
+#caption .ev{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#drawer{position:fixed;right:max(16px,env(safe-area-inset-right,0px));top:calc(150px + env(safe-area-inset-top,0px));bottom:calc(64px + env(safe-area-inset-bottom,0px));width:min(450px,calc(100% - 32px));display:flex;flex-direction:column;overflow:hidden}
+#drawer header{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line);font:800 18px 'Barlow Condensed',sans-serif}
+#drawer header span{color:var(--quiet);font-weight:600;font-size:15px}
+#list{overflow-y:auto;flex:1;padding:4px 0}
+#list h3{margin:10px 12px 4px;font:800 15px 'Barlow Condensed',sans-serif;color:var(--gold)}
+.it{display:grid;grid-template-columns:3.2em 1fr;gap:2px 10px;width:100%;height:auto;text-align:left;border:0;border-radius:0;padding:6px 12px;white-space:normal;font-weight:500}
+.it .ck{font:600 14px 'Barlow Condensed',sans-serif;color:var(--quiet);font-variant-numeric:tabular-nums}
+.it .sit{font:600 14px 'Barlow Condensed',sans-serif;color:var(--quiet)}
+.it .tx{grid-column:2;font-size:14px}
+.it.kick .tx{color:var(--quiet)}
+.it.on{background:rgba(242,193,78,.16);box-shadow:inset 3px 0 0 var(--gold)}
+.it .tag{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px}
+#load{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);font:800 28px 'Barlow Condensed',sans-serif;text-align:center;padding:0 16px}
+#load small{display:block;font:500 15px Barlow,sans-serif;color:var(--quiet);margin-top:6px}
+@media(max-width:760px){.dock{top:calc(60px + env(safe-area-inset-top,0px));width:calc(100% - 32px)}#banner{top:calc(190px + env(safe-area-inset-top,0px))}#drawer{top:auto;height:52%;bottom:calc(10px + env(safe-area-inset-bottom,0px));width:calc(100% - 32px)}}
+@media(max-width:600px){.bug{font-size:15px}.bug .tm{padding:5px 8px}.bug .tm b{font-size:18px}.bug .clk{padding:5px 8px;gap:6px}button{padding:0 7px;font-size:12.5px}#banner .big{font-size:21px}#caption{font-size:14px}#caption .pc{display:none}}
+</style>
+
+<div id="stage"></div>
+<div class="bug glass" aria-label="Scoreboard">
+  <div class="tm t0"><span id="ab0">HOME</span> <b id="sc0">0</b></div>
+  <div class="tm t1"><span id="ab1">AWAY</span> <b id="sc1">0</b></div>
+  <div class="clk"><span id="qtr">1ST</span><span id="clock">15:00</span><span class="dd" id="dd"></span></div>
+</div>
+<div id="banner" class="glass" role="status"><div class="big" id="bBig"></div><div class="sub" id="bSub"></div></div>
+<div class="dock glass">
+  <div class="row" role="group" aria-label="Camera">
+    <button data-cam="qb" aria-pressed="true">Behind QB</button>
+    <button data-cam="def" aria-pressed="false">Defense</button>
+    <button data-cam="tv" aria-pressed="false">Broadcast</button>
+    <button data-cam="all22" aria-pressed="false">All-22</button>
+    <button data-cam="chase" aria-pressed="false">Chase</button>
+  </div>
+  <div class="row">
+    <button id="play" aria-label="Play or pause">&#10074;&#10074;</button>
+    <button id="again">Replay</button>
+    <button id="speed" aria-label="Playback speed">1×</button>
+    <input id="scrub" type="range" min="0" max="1000" value="0" aria-label="Scrub through the play">
+    <span id="time">0.0s</span>
+  </div>
+  <div class="row">
+    <button id="prev" aria-label="Previous play">&#9664; Prev</button>
+    <button id="next" aria-label="Next play">Next &#9654;</button>
+    <button id="auto" aria-pressed="true" title="Go on to the next play when one ends">Auto</button>
+    <span class="grow"></span>
+    <button id="lst" aria-pressed="false" aria-controls="drawer">Play list</button>
+  </div>
+</div>
+<div id="caption" class="glass" aria-live="polite"><span class="pc" id="pc"></span><span class="ev" id="ev"></span></div>
+<aside id="drawer" class="glass" hidden aria-label="Play list">
+  <header>Plays <span id="final"></span></header>
+  <div id="list"></div>
+</aside>
+<div id="load">Simming a game<small>Every play runs in the play engine, so this takes a few seconds.</small></div>
+
+<!-- FOOTBALL_DATA -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const hyp = Math.hypot, PI = Math.PI;
+const lerp = (a, b, u) => a + (b - a) * u;
+const wrapA = d => { d = (d + PI) % (2 * PI); if (d < 0) d += 2 * PI; return d - PI; };
+const lerpA = (a, b, u) => a + wrapA(b - a) * u;
+const ease = u => u * u * (3 - 2 * u);
+const BODY = { RUNNING: 0, ENGAGED: 1, TACKLING: 2, STUMBLING: 3, DOWN: 4 };
+const STATES = ['stance', 'run', 'block', 'engaged', 'rush', 'route', 'cover', 'drop', 'set', 'throw', 'catch', 'carry', 'wrapped', 'tackle', 'pile', 'fall', 'down', 'rise', 'stand', 'pursue', 'pull'];
+const SI = Object.fromEntries(STATES.map((s, i) => [s, i]));
+const W = 160 / 3;
+
+/* ================= DATA: an embedded game, or one simmed through the API ================= */
+const EMBED = window.FOOTBALL_DATA || null;
+let EMBED_LOADED = null; // a baked game fetched from a file beside the page
+let GAME = null, gameId = null;
+const replayCache = new Map();
+async function loadGame() {
+  if (EMBED) return EMBED;
+  if (window.FOOTBALL_DATA_URL) {
+    const r = await fetch(window.FOOTBALL_DATA_URL);
+    if (!r.ok) throw new Error(`no game data (${r.status})`);
+    return (EMBED_LOADED = await r.json());
+  }
+  const q = new URLSearchParams(location.search);
+  gameId = q.get('game');
+  if (!gameId) {
+    const seed = q.get('seed') ?? Math.floor(Math.random() * 100000);
+    const r = await fetch(`/api/games?seed=${encodeURIComponent(seed)}`, { method: 'POST' });
+    if (!r.ok) throw new Error(`sim failed (${r.status})`);
+    gameId = (await r.json()).id;
+    q.set('game', gameId); history.replaceState(null, '', `?${q}${location.hash}`);
+  }
+  const r = await fetch(`/api/games/${encodeURIComponent(gameId)}`);
+  if (!r.ok) throw new Error(`no such game (${r.status})`);
+  return r.json();
+}
+async function getReplay(i) {
+  const baked = EMBED || EMBED_LOADED;
+  if (baked) return baked.replays[String(i)] || null;
+  if (!replayCache.has(i)) {
+    const r = await fetch(`/api/games/${encodeURIComponent(gameId)}/plays/${i}/replay`);
+    replayCache.set(i, r.ok ? await r.json() : null);
+  }
+  return replayCache.get(i);
+}
+
+/* ================= TRACK: replay frames -> what each figure does on every tick ================= */
+// Engine coordinates are yards from the ball at the snap: x downfield, y to the
+// offense's right. The scene has the offense going toward +z from its own goal
+// at z = 0, so its right is -x.
+const PRE_S = 0.8, POST_S = 2.2, SNAP_S = 0.35;
+function buildTrack(R, meta) {
+  const dt = R.dt, F = R.frames, n = R.players.length, LOS = meta.ball_on;
+  const PRE = Math.round(PRE_S / dt), POST = Math.round(POST_S / dt);
+  const P = R.players, qb = P.findIndex(p => p.slot === 'QB');
+  const evT = re => { const e = R.events.find(e => re.test(e.text)); return e ? e.t : null; };
+  const throwT = evT(/^(Pass to|Thrown away)/);
+  const wx = (j, i) => -F[j].p[2 * i + 1], wz = (j, i) => LOS + F[j].p[2 * i];
+  // Where the throw lands, for the QB to face as he lets it go.
+  let aim = null;
+  if (throwT !== null) { let last = null; for (const f of F) if (f.c < 0 && f.t > throwT) last = f; if (last) aim = [-last.ball[1], LOS + last.ball[0]]; }
+  const x = [], z = [], vx = [], vz = [], face = [], st = [], dist = [], state = [];
+  for (let i = 0; i < n; i++) { x[i] = wx(0, i); z[i] = wz(0, i); vx[i] = vz[i] = 0; face[i] = P[i].team ? PI : 0; st[i] = 0; dist[i] = 0; state[i] = 'stance'; }
+  const ticks = [];
+  const setS = (i, s) => { if (state[i] !== s) { state[i] = s; st[i] = 0; } };
+  const push = ball => ticks.push({ p: P.map((_, i) => [x[i], z[i], face[i], SI[state[i]], st[i], dist[i], hyp(vx[i], vz[i])]), ball });
+  // stance before the snap
+  for (let k = 0; k < PRE; k++) { push({ m: 'free', x: 0, y: 0.12, z: LOS }); for (let i = 0; i < n; i++) st[i] += dt; }
+  let caughtBy = -1, holder = qb, holdSince = 0, deadAt = null, deadY = 0;
+  for (let j = 0; j < F.length; j++) {
+    const f = F[j], t = f.t, c = f.c, j0 = Math.max(0, j - 1), j1 = Math.min(F.length - 1, j + 1), span = Math.max(1, j1 - j0) * dt;
+    const thrown = throwT !== null && t >= throwT;
+    if (c >= 0 && c !== holder) { holder = c; holdSince = t; if (c !== qb) caughtBy = c; }
+    for (let i = 0; i < n; i++) {
+      x[i] = wx(j, i); z[i] = wz(j, i);
+      vx[i] = (wx(j1, i) - wx(j0, i)) / span; vz[i] = (wz(j1, i) - wz(j0, i)) / span;
+      const sp = hyp(vx[i], vz[i]), b = f.b[i], p = P[i];
+      let target = null, s;
+      if (b === BODY.DOWN) s = state[i] === 'fall' && st[i] >= 0.5 || state[i] === 'down' ? 'down' : 'fall';
+      else if (b === BODY.TACKLING) { s = i === c ? 'wrapped' : 'tackle'; if (i !== c && c >= 0) target = Math.atan2(x[c] - x[i], z[c] - z[i]); }
+      else if (b === BODY.STUMBLING) s = 'pile';
+      else if (b === BODY.ENGAGED) {
+        s = 'engaged';
+        let best = 2.6;
+        for (let o = 0; o < n; o++) if (P[o].team !== p.team && f.b[o] === BODY.ENGAGED) { const d = hyp(wx(j, o) - x[i], wz(j, o) - z[i]); if (d < best) { best = d; target = Math.atan2(wx(j, o) - x[i], wz(j, o) - z[i]); } }
+      } else if (i === qb && throwT !== null && t >= throwT - 0.25 && t < throwT + 0.45) { s = 'throw'; if (aim) target = Math.atan2(aim[0] - x[i], aim[1] - z[i]) * 0.8; }
+      else if (i === qb && c === qb && !thrown && sp < 2) { s = 'set'; target = 0; }
+      else if (i === c && i !== qb) s = t - holdSince < 0.25 ? 'catch' : 'carry';
+      else if (p.team === 0 && p.position === 'OL' && sp < 3.5 && caughtBy < 0) {
+        s = 'block'; target = 0;
+        let best = 4;
+        for (let o = 0; o < n; o++) if (P[o].team === 1) { const d = hyp(wx(j, o) - x[i], wz(j, o) - z[i]); if (d < best) { best = d; target = Math.atan2(wx(j, o) - x[i], wz(j, o) - z[i]); } }
+      } else if (p.team === 1 && !thrown && c === qb && sp < 5.5) { s = sp < 1.2 ? 'cover' : 'run'; target = Math.atan2(x[qb] - x[i], z[qb] - z[i]); }
+      else if (p.team === 0 && caughtBy < 0 && sp < 2 && j > 4) {
+        // a receiver sitting in a hole or back helping: eyes on the ball
+        s = 'stand';
+        const bx = c >= 0 ? x[c] : -f.ball[1], bz = c >= 0 ? z[c] : LOS + f.ball[0];
+        if (hyp(bx - x[i], bz - z[i]) > 0.5) target = Math.atan2(bx - x[i], bz - z[i]);
+      }
+      else if (sp < 0.9 && j > 4) s = 'stand';
+      else s = 'run';
+      if (target === null && sp > 0.8 && b !== BODY.DOWN) target = Math.atan2(vx[i], vz[i]);
+      if (target !== null) face[i] = lerpA(face[i], target, 0.4);
+      setS(i, s); st[i] += dt; dist[i] += sp * dt;
+    }
+    let ball;
+    if (t < SNAP_S) {
+      const u = t / SNAP_S;
+      ball = { m: 'free', x: lerp(0, x[qb] + 0.2, u), y: 0.2 + u * 1.1 + Math.sin(u * PI) * 0.3, z: lerp(LOS, z[qb] + 0.25, u) };
+    } else if (c >= 0) ball = { m: 'hold', who: c, grip: c === qb && caughtBy < 0 };
+    else {
+      const bx = -f.ball[1], bz = LOS + f.ball[0];
+      const prev = ticks[ticks.length - 1].ball;
+      if (deadAt === null && prev.m === 'free' && Math.abs(prev.x - bx) < 1e-3 && Math.abs(prev.z - bz) < 1e-3 && t > (throwT ?? 0) + 0.1) { deadAt = t; deadY = f.ball[2]; }
+      const y = deadAt === null ? f.ball[2] : Math.max(0.12, deadY - 5.35 * (t - deadAt) ** 2);
+      ball = { m: 'free', x: bx, y, z: bz, fly: deadAt === null };
+    }
+    push(ball);
+  }
+  // after the whistle: everyone eases up, the pile gets up
+  const whistle = ticks.length - 1;
+  let last = ticks[whistle].ball;
+  for (let k = 1; k <= POST; k++) {
+    const tk = k * dt;
+    for (let i = 0; i < n; i++) {
+      vx[i] *= 0.86; vz[i] *= 0.86; x[i] += vx[i] * dt; z[i] += vz[i] * dt;
+      const sp = hyp(vx[i], vz[i]);
+      if (state[i] === 'tackle' || state[i] === 'wrapped' || state[i] === 'pile') setS(i, 'fall');
+      else if (state[i] === 'fall' && st[i] >= 0.5) setS(i, 'down');
+      else if (state[i] === 'down' && tk > 0.7 + (i % 4) * 0.2) setS(i, 'rise');
+      else if (state[i] === 'rise' && st[i] >= 0.6) setS(i, 'stand');
+      else if (!['fall', 'down', 'rise'].includes(state[i]) && (sp < 1.2 || state[i] === 'engaged' || state[i] === 'block')) setS(i, 'stand');
+      st[i] += dt; dist[i] += sp * dt;
+    }
+    if (last.m === 'free') { const y = Math.max(0.12, last.y - 5.35 * tk * tk); push({ m: 'free', x: last.x, y, z: last.z }); }
+    else push(last);
+  }
+  return { ticks, dt, dur: (ticks.length - 1) * dt, pre: PRE * dt, whistle: whistle * dt, throwT: throwT === null ? null : throwT + PRE * dt, events: R.events.map(e => ({ t: e.t + PRE * dt, text: e.text })) };
+}
+
+/* ================= SCENE ================= */
+const stage = $('stage');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputEncoding = THREE.sRGBEncoding; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.85;
+stage.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x8fc3e3);
+scene.fog = new THREE.Fog(0x8fc3e3, 140, 340);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 600);
+scene.add(new THREE.HemisphereLight(0xe8f4ff, 0x4a6a3a, 0.7));
+const sun = new THREE.DirectionalLight(0xfff1dc, 1.7);
+sun.position.set(-30, 60, 10); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40, near: 1, far: 160 });
+scene.add(sun, sun.target);
+const toon = (c, r = 0.7) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: 0 });
+
+// The field is drawn once with the home end zone near; when the visitors have
+// the ball it turns around, so the offense always heads up the screen.
+const fieldG = new THREE.Group(); fieldG.position.set(0, 0, 50); scene.add(fieldG);
+function drawField(teams) {
+  const FW = 1024, FH = 2304;
+  const fc = document.createElement('canvas'); fc.width = FW; fc.height = FH;
+  const g = fc.getContext('2d');
+  const cx = x => (x + W / 2) / W * FW, cz = z => (z + 10) / 120 * FH, yd = FW / W;
+  for (let z = 0; z < 100; z += 5) { g.fillStyle = (z / 5) % 2 ? '#4a9a3f' : '#418f38'; g.fillRect(0, cz(z), FW, 5 * yd + 1); }
+  const ez = (z0, col, name) => { g.fillStyle = col; g.fillRect(0, cz(z0), FW, 10 * yd); g.save(); g.translate(FW / 2, cz(z0 + 5)); if (z0 > 50) g.rotate(PI); g.fillStyle = 'rgba(255,255,255,.92)'; g.font = `800 ${6 * yd}px "Barlow Condensed", Impact, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(name, 0, 0); g.restore(); };
+  ez(-10, teams[0].color, teams[0].name.toUpperCase()); ez(100, teams[1].color, teams[1].name.toUpperCase());
+  g.fillStyle = '#fff';
+  for (let z = 0; z <= 100; z += 5) g.fillRect(0, cz(z) - 2, FW, z % 50 === 0 ? 6 : 4);
+  for (let z = 1; z < 100; z++) if (z % 5) for (const x of [-W / 2 + 0.3, -3.08, 3.08, W / 2 - 0.9]) g.fillRect(cx(x), cz(z) - 1.5, 0.6 * yd, 3);
+  g.fillRect(0, 0, 6, FH); g.fillRect(FW - 6, 0, 6, FH); g.fillRect(0, 0, FW, 6); g.fillRect(0, FH - 6, FW, 6);
+  g.font = `600 ${2 * yd}px "Barlow Condensed", Impact, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (let z = 10; z <= 90; z += 10) { const t = String(z <= 50 ? z : 100 - z); for (const s of [-1, 1]) { g.save(); g.translate(cx(s * (W / 2 - 12)), cz(z)); g.rotate(s * PI / 2); g.fillText(t.split('').join(' '), 0, 0); g.restore(); } }
+  g.beginPath(); g.arc(FW / 2, cz(50), 4 * yd, 0, PI * 2); g.lineWidth = 6; g.strokeStyle = 'rgba(255,255,255,.75)'; g.stroke();
+  g.save(); g.translate(FW / 2, cz(50)); g.rotate(PI / 2); g.font = `800 ${2.6 * yd}px "Barlow Condensed", Impact, sans-serif`; g.fillText(`${teams[0].name[0]}·${teams[1].name[0]}`, 0, 0); g.restore();
+  const tex = new THREE.CanvasTexture(fc); tex.anisotropy = renderer.capabilities.getMaxAnisotropy(); tex.encoding = THREE.sRGBEncoding;
+  const field = new THREE.Mesh(new THREE.PlaneGeometry(W, 120), new THREE.MeshLambertMaterial({ map: tex }));
+  field.rotation.x = -PI / 2; field.receiveShadow = true; fieldG.add(field);
+}
+const apron = new THREE.Mesh(new THREE.PlaneGeometry(W + 24, 150), new THREE.MeshLambertMaterial({ color: 0x356f2e }));
+apron.rotation.x = -PI / 2; apron.position.set(0, -0.02, 50); apron.receiveShadow = true; scene.add(apron);
+const tvLine = col => { const m = new THREE.Mesh(new THREE.PlaneGeometry(W, 0.22), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.85, depthWrite: false })); m.rotation.x = -PI / 2; m.position.y = 0.015; scene.add(m); return m; };
+const losLine = tvLine(0x2f7bff), fdLine = tvLine(0xffd21f);
+{
+  const crowd = document.createElement('canvas'); crowd.width = 1024; crowd.height = 256;
+  const cg = crowd.getContext('2d'); cg.fillStyle = '#1d282e'; cg.fillRect(0, 0, 1024, 256); cg.globalAlpha = 0.42;
+  let seed = 7; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const shirts = ['#0f6f80', '#0f6f80', '#e9eef0', '#b3202a', '#f2c14e', '#5a6b75', '#123b47'];
+  for (let i = 0; i < 9000; i++) { cg.fillStyle = shirts[Math.floor(rnd() * shirts.length)]; cg.fillRect(rnd() * 1024, rnd() * 256, 2, 3); } cg.globalAlpha = 1;
+  const ctex = new THREE.CanvasTexture(crowd); ctex.encoding = THREE.sRGBEncoding; ctex.wrapS = THREE.RepeatWrapping;
+  const stand = (len, x, z, ry, rep) => { const tx = ctex.clone(); tx.needsUpdate = true; tx.repeat.set(rep, 1); const m = new THREE.Mesh(new THREE.PlaneGeometry(len, 34), new THREE.MeshLambertMaterial({ map: tx, side: THREE.DoubleSide })); m.position.set(x, 12, z); m.rotation.order = 'YXZ'; m.rotation.y = ry; m.rotation.x = -0.6; scene.add(m); const wall = new THREE.Mesh(new THREE.BoxGeometry(len, 2, 0.6), toon(0x14242c)); wall.position.set(x, 1, z); wall.rotation.y = ry; scene.add(wall); };
+  stand(170, -W / 2 - 14, 50, PI / 2, 3); stand(170, W / 2 + 14, 50, -PI / 2, 3); stand(90, 0, -27, 0, 1.6); stand(90, 0, 127, PI, 1.6);
+}
+
+/* ================= FIGURES ================= */
+const numTex = new Map();
+const numberMat = t => { if (!numTex.has(t)) { const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d'); x.font = '800 96px "Barlow Condensed", Impact, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.lineWidth = 7; x.strokeStyle = 'rgba(0,0,0,.25)'; x.strokeText(t, 64, 70); x.fillStyle = '#fbfbf7'; x.fillText(t, 64, 70); const tx = new THREE.CanvasTexture(c); tx.encoding = THREE.sRGBEncoding; numTex.set(t, new THREE.MeshStandardMaterial({ map: tx, transparent: true, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2 })); } return numTex.get(t); };
+let mats = null;
+function makeKits(teams) {
+  const col = c => parseInt(c.slice(1), 16);
+  const kit = [
+    { jersey: [col(teams[0].color), 0.75], helmet: [0xe0b23c, 0.28], pants: [0xd9b64a, 0.6], socks: [col(teams[0].color), 0.8], stripe: [col(teams[0].color), 0.35], glove: [0xf2f2ee, 0.6] },
+    { jersey: [col(teams[1].color), 0.75], helmet: [0xf1f1ec, 0.28], pants: [0xf1f1ec, 0.6], socks: [col(teams[1].color), 0.8], stripe: [col(teams[1].color), 0.35], glove: [0x1d2125, 0.6] }];
+  mats = kit.map(k => Object.fromEntries(Object.entries(k).map(([nm, [c, r]]) => [nm, toon(c, r)])));
+}
+const skin = toon(0x7d5238, 0.6), shoe = toon(0x141618, 0.5), mask = toon(0x8f979c, 0.4);
+function part(parent, geo, mat, x, y, z) { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; parent.add(m); return m; }
+const torsoProfile = [[0.17, 0], [0.19, 0.08], [0.215, 0.3], [0.24, 0.46], [0.22, 0.58], [0.1, 0.64]].map(([r, y]) => new THREE.Vector2(r, y));
+const barGeo = h => { const g = new THREE.TorusGeometry(0.192, 0.0075, 4, 18, 1.9); g.rotateZ(PI / 2 - 0.95); g.rotateX(PI / 2); g.translate(0, h, 0.01); return g; };
+const stripeGeo = new THREE.TorusGeometry(0.158, 0.012, 4, 28, PI * 0.92); stripeGeo.rotateY(PI / 2); stripeGeo.rotateX(0.12);
+const G = {
+  pelvis: new THREE.CylinderGeometry(0.19, 0.17, 0.2, 14), thigh: new THREE.CylinderGeometry(0.105, 0.085, 0.46, 12), knee: new THREE.SphereGeometry(0.087, 10, 8),
+  shinTop: new THREE.CylinderGeometry(0.088, 0.08, 0.1, 12), sock: new THREE.CylinderGeometry(0.072, 0.052, 0.38, 10), shoe: new THREE.SphereGeometry(0.075, 10, 8),
+  torso: new THREE.LatheGeometry(torsoProfile, 18), pad: new THREE.SphereGeometry(0.15, 14, 10), neck: new THREE.CylinderGeometry(0.06, 0.07, 0.12, 10),
+  sleeve: new THREE.CylinderGeometry(0.082, 0.075, 0.14, 10), upper: new THREE.CylinderGeometry(0.066, 0.058, 0.2, 10), elbow: new THREE.SphereGeometry(0.058, 8, 6),
+  fore: new THREE.CylinderGeometry(0.056, 0.046, 0.26, 10), hand: new THREE.SphereGeometry(0.052, 8, 6),
+  helmet: new THREE.SphereGeometry(0.16, 22, 16), bars: [barGeo(-0.035), barGeo(-0.08), barGeo(-0.125)], vbar: new THREE.CylinderGeometry(0.0075, 0.0075, 0.11, 4), num: new THREE.PlaneGeometry(0.3, 0.3)
+};
+// Bodies from the replay: a 6'5" 315 lb tackle stands taller and wider than a 5'11" corner.
+function makePlayer(p, club) {
+  const k = mats[club];
+  const root = new THREE.Group(), tilt = new THREE.Group(), hips = new THREE.Group(), torso = new THREE.Group();
+  root.add(tilt); tilt.add(hips); hips.position.y = 0.98; hips.add(torso);
+  const wf = (p.weight / 215) ** 0.4, hf = p.height / 74;
+  root.scale.set(wf, hf, wf);
+  part(hips, G.pelvis, k.pants, 0, 0, 0);
+  const legs = [], knees = [];
+  for (const s of [1, -1]) {
+    const l = new THREE.Group(); l.position.set(s * 0.1, -0.02, 0); hips.add(l);
+    part(l, G.thigh, k.pants, 0, -0.23, 0); part(l, G.knee, k.pants, 0, -0.47, 0);
+    const kn = new THREE.Group(); kn.position.y = -0.48; l.add(kn);
+    part(kn, G.shinTop, k.pants, 0, -0.04, 0); part(kn, G.sock, k.socks, 0, -0.27, 0);
+    const sh = part(kn, G.shoe, shoe, 0, -0.47, 0.04); sh.scale.set(0.95, 0.6, 1.7);
+    legs.push(l); knees.push(kn);
+  }
+  const jt = part(torso, G.torso, k.jersey, 0, 0.04, 0); jt.scale.set(1.12, 1, 0.8);
+  for (const s of [-1, 1]) { const pd = part(torso, G.pad, k.jersey, s * 0.16, 0.58, 0); pd.scale.set(1.25, 0.62, 1.15); }
+  part(torso, G.neck, skin, 0, 0.7, 0);
+  const arms = [], elbows = [];
+  let grip = null, tuck = null;
+  for (const s of [1, -1]) {
+    const a = new THREE.Group(); a.position.set(s * 0.3, 0.56, 0); torso.add(a);
+    part(a, G.sleeve, k.jersey, 0, -0.06, 0); part(a, G.upper, skin, 0, -0.2, 0); part(a, G.elbow, skin, 0, -0.3, 0);
+    const e = new THREE.Group(); e.position.y = -0.3; a.add(e);
+    part(e, G.fore, skin, 0, -0.13, 0); const h = part(e, G.hand, k.glove, 0, -0.28, 0); h.scale.set(0.9, 1.2, 0.8);
+    if (s < 0) { grip = new THREE.Object3D(); grip.position.set(0, -0.31, 0.05); e.add(grip); tuck = new THREE.Object3D(); tuck.position.set(0.085, -0.15, 0.07); e.add(tuck); }
+    arms.push(a); elbows.push(e);
+  }
+  const head = new THREE.Group(); head.position.y = 0.88; torso.add(head);
+  const hm = part(head, G.helmet, k.helmet, 0, 0, -0.01); hm.scale.set(1, 1.0, 1.12);
+  const sp = part(hm, stripeGeo, k.stripe, 0, 0, 0); sp.scale.set(2.2, 1, 1); sp.castShadow = false;
+  for (const b of G.bars) part(head, b, mask, 0, 0, 0).castShadow = false;
+  part(head, G.vbar, mask, 0, -0.08, 0.2);
+  const nb = new THREE.Mesh(G.num, numberMat(String(p.number))); nb.position.set(0, 0.36, -0.205); nb.rotation.y = PI; torso.add(nb);
+  const nf = new THREE.Mesh(G.num, numberMat(String(p.number))); nf.position.set(0, 0.36, 0.205); torso.add(nf);
+  scene.add(root);
+  return { root, tilt, hips, torso, legs, knees, arms, elbows, head, grip, tuck };
+}
+const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), toon(0x6e3518, 0.55));
+ballMesh.scale.set(1, 1, 1.75); ballMesh.castShadow = true; scene.add(ballMesh);
+const lace = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.012, 0.09), toon(0xffffff)); lace.position.y = 0.108; ballMesh.add(lace);
+
+function pose(f, p, x, z, face, s, st, dist, sp) {
+  const S = STATES[s], ph = dist * 2.3, amp = Math.min(0.85, sp * 0.11), sw = Math.sin(ph) * amp;
+  let hipY = 0.95 - Math.abs(Math.sin(ph)) * 0.05 * Math.min(1, sp / 6), lean = Math.min(0.42, sp * 0.05), tilt = 0;
+  let lL = sw, lR = -sw, aL = -sw * 0.9, aR = sw * 0.9, aLz = 0, aRz = 0, headX = 0;
+  const kb = Math.min(1.3, sp * 0.17); let kL = 0.08 + kb * (1 + Math.sin(ph - 1.3)) / 2, kR = 0.08 + kb * (1 + Math.sin(ph + PI - 1.3)) / 2;
+  let eL = -0.25 - Math.min(1.2, sp * 0.18), eR = eL;
+  if (S === 'stance') {
+    const lineman = p.position === 'OL' || p.position === 'DL';
+    if (lineman) { lean = 1.2; lL = -1.25; lR = -0.75; kL = 1.9; kR = 1.5; aR = -1.25; aL = -0.35; eR = 0; eL = -1.2; headX = -0.95; }
+    else if (p.position === 'QB' || p.position === 'RB') { lean = 0.4; lL = -0.45; lR = -0.45; kL = kR = 0.75; aL = -0.35; aR = -0.35; eL = eR = -0.6; }
+    else { lean = 0.55; lL = -0.75; lR = -0.05; kL = 0.9; kR = 0.6; aL = -0.3; aR = 0.2; eL = eR = -0.7; headX = -0.4; }
+  } else if (S === 'block' || S === 'engaged') {
+    hipY = 0.8 - Math.abs(Math.sin(ph)) * 0.03; lean = S === 'engaged' ? 0.55 : 0.4; lL = -0.35 + Math.sin(ph) * 0.25; lR = -0.35 - Math.sin(ph) * 0.25; aL = aR = S === 'engaged' ? -1.35 : -0.95; aLz = 0.2; aRz = -0.2; eL = eR = S === 'engaged' ? -0.25 : -0.9; kL += 0.55; kR += 0.55; lL -= 0.3; lR -= 0.3; headX = -lean * 0.6;
+  } else if (S === 'set') { lean = 0.12; aL = -0.45; aR = -0.5; aLz = 0.25; aRz = -0.25; eL = eR = -1.3; lL = -0.2; lR = 0.05; kL = 0.35; kR = 0.25; }
+  else if (S === 'throw') { const u = Math.min(1, st / 0.45); lean = 0.15 + u * 0.25; aR = u < 0.55 ? lerp(-0.8, -2.8, u / 0.55) : lerp(-2.8, -0.9, (u - 0.55) / 0.45); aL = -1.0 + u * 0.5; eR = u < 0.55 ? -1.7 : lerp(-1.7, -0.2, (u - 0.55) / 0.45); eL = -0.8; lL = -0.35; lR = 0.25; kL = 0.25; kR = 0.35; }
+  else if (S === 'catch') { aL = aR = -2.0; aLz = 0.2; aRz = -0.2; eL = eR = -0.5; lean = 0.2; }
+  else if (S === 'carry') { aR = -0.4; aRz = 0.06; eR = -2.1; }
+  else if (S === 'pull') { lean = 0.05; aL = aR = -2.7; eL = eR = -0.3; lL = lR = 0; kL = kR = 0.1; }
+  else if (S === 'tackle' || S === 'pile') { lean = 0.95; aL = aR = -1.4; aLz = -0.3; aRz = 0.3; eL = eR = -0.9; kL += 0.4; kR += 0.4; headX = -0.5; }
+  else if (S === 'wrapped') { lean = 0.55; aR = -0.4; aRz = 0.06; eR = -2.1; aL = -1.2 + Math.sin(st * 18) * 0.4; eL = -0.5; }
+  else if (S === 'fall' || S === 'down' || S === 'rise') {
+    const u = S === 'down' ? 1 : S === 'fall' ? ease(Math.min(1, st / 0.5)) : 1 - ease(Math.min(1, st / 0.6));
+    tilt = u * 1.45; lean = lerp(0.6, 0.1, u); aL = aR = lerp(-1.4, -2.9, u); lL = lerp(-0.4, 0.15, u); lR = lerp(0.3, 0.05, u); kL = lerp(0.5, 0.3, u); kR = lerp(0.9, 0.5, u); eL = eR = -0.3; headX = -u * 0.9;
+  } else if (S === 'stand') { lean = 0.06; aL = 0.05; aR = 0.05; aLz = 0.12; aRz = -0.12; eL = eR = -0.35; lL = -0.05; lR = 0.03; kL = 0.1; kR = 0.06; }
+  if (S === 'cover' || S === 'drop') { lean = Math.min(0.35, lean + 0.1); kL += 0.25; kR += 0.25; }
+  f.root.position.set(x, 0, z); f.root.rotation.y = face;
+  f.tilt.rotation.x = tilt; f.tilt.position.y = tilt * 0.12;
+  const t0 = lL - lean * 0.35, t1 = lR - lean * 0.35, ext = (a, k) => 0.48 * Math.cos(a) + 0.5 * Math.cos(a + k) + 0.035;
+  f.hips.position.y = Math.max(ext(t0, kL), ext(t1, kR)) - (0.98 - Math.min(0.98, hipY)) * 0.15; f.torso.rotation.x = lean;
+  f.legs[0].rotation.x = t0; f.legs[1].rotation.x = t1; f.knees[0].rotation.x = kL; f.knees[1].rotation.x = kR;
+  f.arms[0].rotation.x = aL; f.arms[1].rotation.x = aR; f.arms[0].rotation.z = aLz; f.arms[1].rotation.z = aRz;
+  f.elbows[0].rotation.x = eL; f.elbows[1].rotation.x = eR;
+  f.head.rotation.x = headX;
+}
+
+/* ================= THE CURRENT PLAY ================= */
+let cur = null; // { i, meta, R, track, figs }
+let figs = [];
+function clearFigures() { for (const f of figs) scene.remove(f.root); figs = []; }
+function draw(tm) {
+  if (!cur.track) { ballMesh.position.set(0, 0.12, cur.meta.ball_on); ballMesh.rotation.set(0, 0, 0); return ballMesh.position; }
+  const T = cur.track, fi = Math.min(T.ticks.length - 1.0001, Math.max(0, tm / T.dt)), i0 = Math.floor(fi), u = fi - i0, A = T.ticks[i0], B = T.ticks[i0 + 1];
+  const P = cur.R.players;
+  for (let i = 0; i < P.length; i++) { const a = A.p[i], b = B.p[i]; pose(figs[i], P[i], lerp(a[0], b[0], u), lerp(a[1], b[1], u), lerpA(a[2], b[2], u), a[3], lerp(a[4], b[4], u), lerp(a[5], b[5], u), lerp(a[6], b[6], u)); }
+  const ba = A.ball, bb = B.ball;
+  if (ba.m === 'hold') {
+    const an = ba.grip ? figs[ba.who].grip : figs[ba.who].tuck;
+    an.updateWorldMatrix(true, false); an.getWorldPosition(ballMesh.position); an.getWorldQuaternion(ballMesh.quaternion); ballMesh.rotateX(PI / 2);
+  } else {
+    const nb = bb.m === 'free' ? bb : ba;
+    ballMesh.position.set(lerp(ba.x, nb.x, u), lerp(ba.y, nb.y, u), lerp(ba.z, nb.z, u));
+    if (ba.fly && nb !== ba && hyp(nb.x - ba.x, nb.z - ba.z) > 1e-3) { ballMesh.lookAt(nb.x + (nb.x - ba.x), nb.y + (nb.y - ba.y), nb.z + (nb.z - ba.z)); ballMesh.rotateZ(tm * 40); }
+    else if (!ba.fly) ballMesh.rotation.set(0, 0, PI / 2);
+  }
+  return ballMesh.position;
+}
+
+/* ================= TEXT ================= */
+const ORD = ['', '1st', '2nd', '3rd', '4th'];
+const KICKS = { kickoff: 'Kickoff', onside_kick: 'Onside kick', safety_kick: 'Safety kick', pat_kick: 'Extra point', two_point: 'Two-point try', punt: 'Punt', field_goal: 'Field goal' };
+const clockText = s => { if (s > 0 && s < 10) return `0:0${s.toFixed(1)}`; const w = Math.round(s); return `${Math.floor(w / 60)}:${String(w % 60).padStart(2, '0')}`; };
+const qtrText = q => q >= 5 ? 'OT' : ORD[q].toUpperCase();
+const abbr = t => GAME.teams[t].abbrev;
+const spotText = (on, team) => on === 50 ? '50' : on < 50 ? `${abbr(team)} ${on}` : `${abbr(1 - team)} ${100 - on}`;
+const ddText = m => m.down ? `${ORD[m.down]} & ${m.ball_on + m.distance >= 100 ? 'Goal' : m.distance}` : (KICKS[m.play_type] || '');
+const sitText = m => `${ddText(m)}${m.down ? ` at ${spotText(m.ball_on, m.team)}` : ''}`;
+// Engine event text names slots ("Tackled by NB"); the broadcast says numbers.
+function eventText(text) {
+  if (!cur.R) return text;
+  const qbNum = cur.R.players.find(p => p.slot === 'QB').number;
+  let out = text.replace(/\bthe QB\b/g, `#${qbNum}`);
+  const slots = cur.R.players.map(p => p.slot).sort((a, b) => b.length - a.length);
+  for (const s of slots) { const p = cur.R.players.find(q => q.slot === s); out = out.replace(new RegExp(`\\b${s}\\b`, 'g'), `#${p.number}`); }
+  return out;
+}
+
+/* ================= PLAYBACK ================= */
+const cams = {
+  qb: (b, L) => [[b.x * 0.35, 5.2, Math.min(b.z, L + 25) - 12.5], [b.x * 0.55, 1.2, b.z + 9], 50],
+  def: (b, L) => [[b.x * 0.35, 6, b.z + 17], [b.x * 0.55, 1, b.z - 6], 50],
+  tv: (b, L) => [[-33, 12, b.z + 1], [b.x * 0.4, 0.5, b.z + 2], 36],
+  all22: (b, L) => [[0, 34, b.z - 22], [0, 0, b.z + 9], 50],
+  chase: (b, L) => [[b.x - 2, 4.2, b.z - 8.5], [b.x, 1.2, b.z + 4], 44],
+  close: (b, L) => [[b.x - 2.2, 1.6, b.z + 2.2], [b.x, 1.15, b.z], 38]
+};
+let cam = 'qb', tNow = 0, playing = true, speed = 1, lastMs = null, snapCam = true, auto = true, endedAt = null, loadSeq = 0;
+const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
+const animated = () => GAME.plays.filter(p => p.has_replay).map(p => p.index);
+const dur = () => cur.track ? cur.track.dur : 3.2;
+const whistle = () => cur.track ? cur.track.whistle : 0.4;
+
+async function loadPlay(i) {
+  const seq = ++loadSeq;
+  const meta = GAME.plays[i];
+  const R = meta.has_replay ? await getReplay(i) : null;
+  if (seq !== loadSeq) return;
+  clearFigures();
+  const offense = meta.team ?? 0;
+  cur = { i, meta, R, track: R ? buildTrack(R, meta) : null };
+  if (R) figs = R.players.map(p => makePlayer(p, p.team === 0 ? offense : 1 - offense));
+  fieldG.rotation.y = offense === 0 ? 0 : PI;
+  losLine.position.z = meta.ball_on; losLine.visible = !!meta.down;
+  fdLine.position.z = Math.min(100, meta.ball_on + meta.distance); fdLine.visible = meta.down > 0 && meta.ball_on + meta.distance < 100;
+  tNow = 0; playing = true; snapCam = true; endedAt = null;
+  $('pc').textContent = R ? `${R.play} vs ${R.coverage}` : (KICKS[meta.play_type] || meta.play_type);
+  $('ev').textContent = R ? '' : 'Kicks are not animated yet';
+  $('bBig').textContent = meta.text;
+  $('bSub').textContent = `${qtrText(meta.quarter)} ${clockText(meta.clock)} · ${abbr(offense)} ${sitText(meta)}`;
+  document.querySelectorAll('.it').forEach(el => el.classList.toggle('on', Number(el.dataset.i) === i));
+  const on = document.querySelector(`.it[data-i="${i}"]`); if (on && !$('drawer').hidden) on.scrollIntoView({ block: 'nearest' });
+  const a = animated(); $('prev').disabled = !a.some(k => k < i); $('next').disabled = !a.some(k => k > i);
+  try { history.replaceState(null, '', `${location.search}#play-${i}`); } catch (e) {}
+  window.__viewer.play = i; window.__viewer.ready = true;
+}
+const step = d => { const a = animated(); const k = d > 0 ? a.find(k => k > cur.i) : [...a].reverse().find(k => k < cur.i); if (k !== undefined) loadPlay(k); };
+
+function hud() {
+  const m = cur.meta, done = tNow >= whistle();
+  const sc = done ? m.score_after : m.score_before;
+  $('sc0').textContent = sc[0]; $('sc1').textContent = sc[1];
+  document.querySelectorAll('.bug .tm').forEach((el, t) => el.classList.toggle('poss', t === m.team));
+  $('qtr').textContent = qtrText(m.quarter);
+  const ran = cur.track ? Math.max(0, Math.min(tNow, cur.track.whistle) - cur.track.pre) : 0;
+  $('clock').textContent = clockText(Math.max(0, m.clock - ran));
+  $('dd').textContent = ddText(m);
+  $('banner').classList.toggle('on', done);
+  if (cur.track) { let e = null; for (const ev of cur.track.events) if (ev.t <= tNow && ev.text !== 'Snap') e = ev; $('ev').textContent = e ? eventText(e.text) : ''; }
+  $('caption').classList.toggle('quiet', !$('ev').textContent);
+  $('time').textContent = tNow.toFixed(1) + 's';
+  $('scrub').value = Math.round(tNow / dur() * 1000);
+  $('play').innerHTML = playing ? '&#10074;&#10074;' : '&#9654;';
+}
+function resize() { const w = stage.clientWidth, h = stage.clientHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+const ro = new ResizeObserver(resize); ro.observe(stage); resize();
+function frame(ms) {
+  requestAnimationFrame(frame);
+  const dt = lastMs === null ? 0 : Math.min(0.05, (ms - lastMs) / 1000); lastMs = ms;
+  if (!cur) return;
+  if (playing) { tNow += dt * speed; if (tNow >= dur()) { tNow = dur(); playing = false; endedAt = ms; } }
+  if (auto && endedAt !== null && ms - endedAt > 1400) { endedAt = null; step(1); }
+  const b = draw(tNow);
+  const [pos, look, fov] = cams[cur.track ? cam : 'all22'](b, cur.meta.ball_on);
+  const k = snapCam ? 1 : 1 - Math.exp(-dt * 4);
+  camPos.lerp(new THREE.Vector3(...pos), k); camLook.lerp(new THREE.Vector3(...look), k);
+  // A tall phone screen needs a wider lens to keep the play in frame.
+  const wide = camera.aspect < 1 ? fov * Math.min(1.5, 1 / camera.aspect ** 0.5) : fov;
+  camera.fov = lerp(camera.fov, wide, k); camera.updateProjectionMatrix();
+  camera.position.copy(camPos); camera.lookAt(camLook); snapCam = false;
+  sun.position.set(b.x - 30, 60, b.z + 10); sun.target.position.set(b.x, 0, b.z);
+  renderer.render(scene, camera);
+  hud();
+}
+const setCam = c => { cam = c; snapCam = true; document.querySelectorAll('[data-cam]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.cam === c))); window.__viewer.cam = c; };
+document.querySelectorAll('[data-cam]').forEach(btn => btn.addEventListener('click', () => setCam(btn.dataset.cam)));
+$('play').addEventListener('click', () => { if (tNow >= dur()) tNow = 0; playing = !playing; endedAt = null; });
+$('again').addEventListener('click', () => { tNow = 0; playing = true; snapCam = true; endedAt = null; });
+const speeds = [1, 0.5, 0.25];
+$('speed').addEventListener('click', () => { speed = speeds[(speeds.indexOf(speed) + 1) % speeds.length]; $('speed').textContent = speed === 1 ? '1×' : speed === 0.5 ? '½×' : '¼×'; });
+$('scrub').addEventListener('input', e => { tNow = e.target.value / 1000 * dur(); playing = false; endedAt = null; });
+$('prev').addEventListener('click', () => step(-1));
+$('next').addEventListener('click', () => step(1));
+$('auto').addEventListener('click', () => { auto = !auto; $('auto').setAttribute('aria-pressed', String(auto)); });
+const toggleList = () => { const d = $('drawer'); d.hidden = !d.hidden; $('lst').setAttribute('aria-pressed', String(!d.hidden)); if (!d.hidden) { const on = document.querySelector('.it.on'); if (on) on.scrollIntoView({ block: 'center' }); } };
+$('lst').addEventListener('click', toggleList);
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' && e.key !== ' ') return;
+  if (e.key === ' ') { e.preventDefault(); $('play').click(); }
+  else if (e.key === 'ArrowRight') step(1);
+  else if (e.key === 'ArrowLeft') step(-1);
+  else if (e.key === 'l' || e.key === 'L') toggleList();
+  const n = '123456'.indexOf(e.key); if (n >= 0) setCam(Object.keys(cams)[n]);
+});
+let idleT = null; const dock = document.querySelector('.dock'); const wake = () => { dock.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => dock.classList.add('idle'), 2500); }; ['pointermove', 'pointerdown', 'keydown'].forEach(ev => addEventListener(ev, wake)); wake();
+
+function buildList() {
+  const list = $('list'); list.textContent = '';
+  let q = 0;
+  for (const m of GAME.plays) {
+    if (m.quarter !== q) { q = m.quarter; const h = document.createElement('h3'); h.textContent = q >= 5 ? 'Overtime' : `${ORD[q]} quarter`; list.appendChild(h); }
+    const b = document.createElement('button'); b.className = 'it' + (m.has_replay ? '' : ' kick'); b.dataset.i = m.index;
+    const ck = document.createElement('span'); ck.className = 'ck'; ck.textContent = clockText(m.clock);
+    const sit = document.createElement('span'); sit.className = 'sit';
+    const tag = document.createElement('span'); tag.className = 'tag'; tag.style.background = GAME.teams[m.team ?? 0].color;
+    sit.append(tag, `${abbr(m.team ?? 0)} ${sitText(m)}`);
+    const tx = document.createElement('span'); tx.className = 'tx'; tx.textContent = m.text;
+    b.append(ck, sit, tx);
+    b.addEventListener('click', () => loadPlay(m.index));
+    list.appendChild(b);
+  }
+  const t = GAME.teams;
+  $('final').textContent = `Final: ${t[0].abbrev} ${GAME.final[0]}, ${t[1].abbrev} ${GAME.final[1]}`;
+}
+const fromHash = () => { const m = /^#play-(\d+)$/.exec(location.hash); return m ? Number(m[1]) : null; };
+addEventListener('hashchange', () => { const i = fromHash(); if (i !== null && GAME.plays[i] && (!cur || cur.i !== i)) loadPlay(i); });
+
+window.__viewer = { ready: false, play: null, cam, errors: [] };
+// For scripted checks: jump to a moment of the current play and hold there.
+// Walks every animated play through every camera and reports anything that
+// isn't a finite number or leaves the stadium. Used by the automated check.
+window.__checkAll = async () => {
+  const bad = [], keep = cur ? cur.i : null;
+  for (const i of animated()) {
+    await loadPlay(i);
+    for (let t = 0; t <= dur(); t += 0.25) {
+      const b = draw(t);
+      if (![b.x, b.y, b.z].every(Number.isFinite) || Math.abs(b.x) > 40 || b.z < -15 || b.z > 115 || b.y < 0 || b.y > 30) bad.push(`play ${i} t ${t.toFixed(2)}: ball ${b.x},${b.y},${b.z}`);
+      for (const f of figs) if (!Number.isFinite(f.root.position.x + f.root.position.z)) bad.push(`play ${i} t ${t.toFixed(2)}: figure`);
+      for (const c of Object.keys(cams)) if (!cams[c](b, cur.meta.ball_on).flat().every(Number.isFinite)) bad.push(`play ${i} cam ${c}`);
+    }
+  }
+  if (keep !== null) await loadPlay(keep);
+  return { plays: animated().length, bad: bad.slice(0, 20), count: bad.length };
+};
+window.__seek = t => { tNow = Math.min(t, dur()); playing = false; endedAt = null; snapCam = true; };
+addEventListener('error', e => window.__viewer.errors.push(String(e.message)));
+requestAnimationFrame(frame);
+loadGame().then(g => {
+  GAME = g;
+  $('ab0').textContent = g.teams[0].abbrev; $('ab1').textContent = g.teams[1].abbrev;
+  drawField(g.teams); makeKits(g.teams); buildList();
+  $('load').hidden = true;
+  const q = new URLSearchParams(location.search), camQ = q.get('cam'); if (camQ && cams[camQ]) setCam(camQ);
+  const h = fromHash();
+  return loadPlay(h !== null && g.plays[h] ? h : animated()[0] ?? 0).then(() => { const t = Number(q.get('t')); if (t) { tNow = t; playing = false; } });
+}).catch(err => { $('load').textContent = `Could not load the game: ${err.message}`; window.__viewer.errors.push(String(err)); });
+}
+</script>
