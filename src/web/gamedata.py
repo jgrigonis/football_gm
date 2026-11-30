@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from src.engine.resolver import PlayEngineResolver
 from src.game.events import Event, EventKind, clock_text
 from src.game.game import Game
-from src.game.simple_coach import SimpleCoach
+from src.game.ai.coordinator import Coordinator
 
 # Stand-in clubs until teams exist: (abbreviation, name, kit colour).
 TEAMS = (("HAR", "Harbor", "#0f6f80"), ("RDG", "Ridge", "#b3202a"))
@@ -28,7 +28,7 @@ class SimmedGame:
 def sim_game(seed: int) -> SimmedGame:
     """A full game in the play engine, every snap from scrimmage recorded."""
     game = Game(
-        (SimpleCoach(seed * 2 + 1), SimpleCoach(seed * 2 + 2)),
+        (Coordinator(seed * 2 + 1), Coordinator(seed * 2 + 2)),
         PlayEngineResolver(seed),
         seed=seed,
         abbrevs=(TEAMS[0][0], TEAMS[1][0]),

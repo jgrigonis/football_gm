@@ -35,6 +35,9 @@ class OffenseCall:
     tempo: Tempo = Tempo.NORMAL
     # Two-point tries are a run or a pass; the stub doesn't care which.
     play_name: str = ""
+    # Who's on the field (RBs then TEs, "11"): the defense sees this before
+    # it calls, never the play itself.
+    personnel: str = ""
 
 
 @dataclass(frozen=True)

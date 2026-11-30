@@ -11,13 +11,13 @@ import time
 from src.game.boxscore import box_score, format_box_score
 from src.game.events import EventKind, play_by_play
 from src.game.game import Game
-from src.game.simple_coach import SimpleCoach
+from src.game.ai.coordinator import Coordinator
 from src.game.stub import StubResolver
 
 
 def stub_game(seed: int) -> Game:
     return Game(
-        (SimpleCoach(4 * seed + 1), SimpleCoach(4 * seed + 2)),
+        (Coordinator(4 * seed + 1), Coordinator(4 * seed + 2)),
         StubResolver(4 * seed + 3),
         seed=seed,
         abbrevs=("HOME", "AWAY"),
