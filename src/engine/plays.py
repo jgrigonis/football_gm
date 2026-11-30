@@ -57,6 +57,14 @@ SIT_ROUTES = {
 }
 # Not a route: the receiver blocks the nearest defender in front of him.
 STALK = "stalk"
+# Coverage-reading adjustments a route can carry. The receiver reads man or
+# zone as he runs it (Awareness and Route running set how often he gets it
+# right) and the QB reads the same coverage.
+# - sit_vs_zone: on a crossing route, sit down in the open window against
+#   zone; keep running against man.
+# - choice: at the break, sit against zone; against man, break away from
+#   the defender's leverage and keep going.
+ADJUST_RULES = ("sit_vs_zone", "choice")
 GROUPS = ("quick", "dropback", "play_action", "screen", "situational")
 
 
@@ -78,6 +86,8 @@ class PassPlay:
     action: str = ""
     # Screens: the line lets the rush through, then leads for this slot.
     screen: str = ""
+    # Coverage-reading route adjustments: slot -> rule (see ADJUST_RULES).
+    adjust: dict[str, str] = field(default_factory=dict)
     tags: tuple[str, ...] = field(default=())
 
     @property
@@ -95,6 +105,11 @@ class PassPlay:
         for slot in self.protect:
             if slot not in self.form.spots:
                 raise ValueError(f"{self.name}: {slot} isn't in {self.formation}")
+        for slot, rule in self.adjust.items():
+            if rule not in ADJUST_RULES:
+                raise ValueError(f"{self.name}: unknown adjustment {rule}")
+            if slot not in self.routes:
+                raise ValueError(f"{self.name}: {slot} has no route to adjust")
 
 
 def _p(name, formation, group, routes, reads, **kw) -> PassPlay:
@@ -117,6 +132,7 @@ PASS_PLAYS = [
         {"X": "slant", "H": "flat", "Z": "go", "Y": "stick", "RB": "checkdown"},
         [("X", 0.85), ("H", 1.1), ("Y", 1.5), ("RB", 2.0)],
         drop_depth=6.0,
+        adjust={"Y": "choice"},
     ),
     _p(
         "Stick",
@@ -125,6 +141,7 @@ PASS_PLAYS = [
         {"Z": "fade", "H": "flat", "Y": "stick", "X": "slant", "RB": "checkdown"},
         [("Y", 0.95), ("H", 0.9), ("X", 0.85), ("RB", 1.6)],
         drop_depth=6.0,
+        adjust={"Y": "choice"},
     ),
     _p(
         "Hitch",
@@ -133,6 +150,7 @@ PASS_PLAYS = [
         {"X": "hitch", "Z": "hitch", "H": "seam", "Y": "stick", "RB": "checkdown"},
         [("X", 0.9), ("Z", 0.95), ("Y", 1.2), ("H", 1.6), ("RB", 1.8)],
         drop_depth=6.0,
+        adjust={"Y": "choice"},
     ),
     _p(
         "Spacing",
@@ -157,6 +175,7 @@ PASS_PLAYS = [
         {"X": "fade", "Z": "fade", "H": "quick_out", "Y": "stick", "RB": "checkdown"},
         [("X", 1.0), ("Z", 1.1), ("H", 1.0), ("Y", 1.2), ("RB", 1.8)],
         drop_depth=6.0,
+        adjust={"Y": "choice"},
     ),
     # --- dropback: five-step, reads from about 1.4 s
     _p(
@@ -165,6 +184,7 @@ PASS_PLAYS = [
         "dropback",
         {"X": "go", "Z": "corner", "H": "drag", "Y": "drag", "RB": "arrow"},
         [("H", 1.5), ("Y", 1.7), ("Z", 2.1), ("RB", 2.0), ("X", 2.6)],
+        adjust={"H": "sit_vs_zone", "Y": "sit_vs_zone"},
     ),
     _p(
         "Smash",
@@ -195,6 +215,7 @@ PASS_PLAYS = [
         {"X": "dig", "H": "seam", "Z": "go", "Y": "flat", "RB": "checkdown"},
         [("H", 1.8), ("X", 2.2), ("Y", 1.4), ("Z", 2.4), ("RB", 2.6)],
         drop_depth=7.5,
+        adjust={"X": "sit_vs_zone"},
     ),
     _p(
         "Y-Cross",
@@ -203,6 +224,7 @@ PASS_PLAYS = [
         {"Y": "cross", "X": "post", "Z": "comeback", "H": "flat", "RB": "checkdown"},
         [("Y", 2.1), ("X", 2.4), ("Z", 1.9), ("H", 1.4), ("RB", 2.6)],
         drop_depth=7.5,
+        adjust={"Y": "sit_vs_zone"},
     ),
     _p(
         "Curl-Flat",
@@ -217,6 +239,7 @@ PASS_PLAYS = [
         "dropback",
         {"Y": "short_in", "H": "in", "Z": "go", "X": "curl", "RB": "checkdown"},
         [("H", 2.0), ("Y", 1.4), ("Z", 2.3), ("X", 1.8), ("RB", 2.6)],
+        adjust={"H": "sit_vs_zone"},
     ),
     # --- play-action: a run fake first, so linebackers step up
     _p(
@@ -246,6 +269,7 @@ PASS_PLAYS = [
         [("X", 2.3), ("Z", 2.1), ("Y", 1.6)],
         protect=("Y2", "RB"),
         action="fake",
+        adjust={"X": "sit_vs_zone"},
     ),
     _p(
         "PA Slant",

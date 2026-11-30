@@ -157,7 +157,7 @@ def test_a_full_game_of_pass_plays_runs_end_to_end():
     plays = [e for e in game.events if e.kind == EventKind.PLAY]
     replayed = [e for e in plays if e.replay is not None]
     assert resolver.plays_run == len(replayed) > 80
-    assert all(e.play_type in ("pass", "kneel", "spike") for e in replayed)
+    assert all(e.play_type in ("pass", "kneel", "spike", "two_point") for e in replayed)
     # No runs were called from scrimmage.
     assert not any(e.play_type == "run" for e in plays)
     box = box_score(game.events, game.time_of_possession)

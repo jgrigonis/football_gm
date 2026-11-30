@@ -110,16 +110,21 @@ def test_all_average_runs_gain_about_league_average():
     assert 3.5 < ypc() < 6.0
 
 
+def ypc2(offense=OFFENSE):
+    """Two seeds: one is too noisy to rank three teams."""
+    return (ypc(offense) + ypc(offense, seed=1)) / 2
+
+
 def test_better_run_blocking_and_vision_gain_more():
-    base = ypc()
+    base = ypc2()
     strong = copy.deepcopy(OFFENSE)
     weak = copy.deepcopy(OFFENSE)
     for slot in ("LT", "LG", "C", "RG", "RT"):
         strong.players[slot].skills[Skill.RUN_BLOCKING] = 85
         weak.players[slot].skills[Skill.RUN_BLOCKING] = 35
-    assert ypc(strong) > base > ypc(weak)
+    assert ypc2(strong) > base > ypc2(weak)
     seeing = copy.deepcopy(OFFENSE)
     blind = copy.deepcopy(OFFENSE)
     seeing.players["RB"].skills[Skill.VISION] = 90
     blind.players["RB"].skills[Skill.VISION] = 30
-    assert ypc(seeing) > ypc(blind)
+    assert ypc2(seeing) > ypc2(blind)

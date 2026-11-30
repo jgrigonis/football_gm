@@ -22,7 +22,9 @@ import numpy as np
 from src.engine.players import Lineup, Player, Skill
 from src.engine.defense import DefenseCall, Zone, set_defense
 from src.engine.formations import OL, mirrored
+from src.engine.adjust import RouteReads
 from src.engine.concepts import Concepts
+from src.engine.mistakes import Mistakes
 from src.engine.plays import ROUTES, SIT_ROUTES, STALK, PassPlay
 from src.engine.replay import Body, Frame, Replay
 from src.game.calls import Outcome, PlayResult
@@ -82,7 +84,7 @@ class Ball:
         return float(xy[0]), float(xy[1]), float(z)
 
 
-class PassPlaySim(Concepts):
+class PassPlaySim(Concepts, RouteReads, Mistakes):
     """Runs one pass play. Build it, call run(), read result and replay."""
 
     # A tackled carrier keeps this share of his speed for this many seconds
@@ -156,6 +158,7 @@ class PassPlaySim(Concepts):
         self._setup_routes()
         self._setup_protection()
         self._setup_concepts()
+        self._setup_reads()
         self.read_idx = 0
         self.read_started = None
         self.throw_decided_at: float | None = None
@@ -234,6 +237,7 @@ class PassPlaySim(Concepts):
         self.pace = self.rng.normal(1.0, 0.03, self.n).clip(0.92, 1.05)
         # Downfield blocks after the catch: player -> (opponent, until).
         self.run_blocks: dict[int, tuple[int, float]] = {}
+        self._blow_coverage()
 
     def _assign_protection(self) -> None:
         """Match blockers to rushers by where they line up.
@@ -277,6 +281,8 @@ class PassPlaySim(Concepts):
         self.free_rushers.update(unblocked)
         # Someone is coming free off the snap: the QB knows, and throws hot.
         self.hot = bool(unblocked)
+        # A missed pickup: he comes free, and nobody saw it coming.
+        self.free_rushers.update(self._blow_protection())
         self.helpers: dict[int, int] = {}  # spare blocker -> rusher he helps on
         for b in blockers:
             if b in self.rusher_of or not self.blocker_of:
@@ -443,7 +449,10 @@ class PassPlaySim(Concepts):
             y = self.pos[i][1]
             return np.array([-4.3, y]), 0.3
         if self.phase == "air" and self.ball and i == self.ball.target:
-            if self.t >= self.ball.launch_t + self.players[i].reaction_delay * 0.6:
+            look = self.players[i].reaction_delay * 0.6
+            if i in self.other_route:
+                look += 0.45  # he wasn't expecting it there
+            if self.t >= self.ball.launch_t + look:
                 # Attack the ball: run through the catch point, don't pull up
                 # short of it.
                 end = self.ball.end
@@ -451,6 +460,7 @@ class PassPlaySim(Concepts):
                 if math.hypot(to[0], to[1]) > 1.0:
                     return end + _unit(to) * 2.0, 1.0
                 return end, 1.0
+        self._check_adjust(i)
         pts = self.route_points[i]
         step = self.route_step[i]
         if (
@@ -909,6 +919,11 @@ class PassPlaySim(Concepts):
             rp = rp + rv * speed / (2 * self.accel[r])
             rv = np.zeros(2)
             spot = None
+        expected = self._expected_spot(r)
+        if expected is not None:
+            # He and the QB read the coverage differently: the ball goes
+            # where the QB thinks he's going.
+            rp, rv, spot = expected
         flight = 0.3
         aim = rp
         release = 0.0 if releasing else self._release_time()
