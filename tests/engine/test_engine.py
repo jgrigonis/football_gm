@@ -11,12 +11,8 @@ from src.engine.players import (
     identical_lineup,
     identical_player,
 )
-from src.engine.plays import (
-    COVERAGES,
-    COVERAGES_BY_NAME,
-    PASS_PLAYS,
-    PASS_PLAYS_BY_NAME,
-)
+from src.engine.defense import DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME
+from src.engine.plays import PASS_PLAYS, PASS_PLAYS_BY_NAME
 from src.engine.replay import Body
 from src.engine.resolver import PassOnlyCoach, PlayEngineResolver
 from src.game.boxscore import box_score
@@ -30,23 +26,24 @@ OFFENSE = identical_lineup(OFFENSE_SLOTS)
 DEFENSE = identical_lineup(DEFENSE_SLOTS)
 
 
-def run(play="Slant-Flat", coverage="Cover 3", ball_on=25, seed=0):
+def run(play="Slant-Flat", coverage="Nickel Cover 3", ball_on=25, seed=0, mirror=False):
     sim = PassPlaySim(
         PASS_PLAYS_BY_NAME[play],
-        COVERAGES_BY_NAME[coverage],
+        DEFENSE_CALLS_BY_NAME[coverage],
         OFFENSE,
         DEFENSE,
         ball_on,
         np.random.default_rng(seed),
+        mirror=mirror,
     )
     result, replay = sim.run()
     return sim, result, replay
 
 
-def test_every_play_runs_against_every_coverage():
+def test_every_play_runs_against_every_defensive_call():
     for play in PASS_PLAYS:
-        for coverage in COVERAGES:
-            _, result, replay = run(play.name, coverage.name)
+        for k, call in enumerate(DEFENSE_CALLS):
+            _, result, replay = run(play.name, call.name, mirror=bool(k % 2))
             assert result.outcome in {
                 Outcome.PASS_COMPLETE,
                 Outcome.PASS_INCOMPLETE,
@@ -115,7 +112,9 @@ def test_completion_yards_match_where_the_carrier_ended():
 
 def test_touchdowns_cap_at_the_goal_line():
     for seed in range(40):
-        _, result, _ = run(play="Slant-Flat", coverage="Cover 2", ball_on=92, seed=seed)
+        _, result, _ = run(
+            play="Slant-Flat", coverage="Nickel Cover 2", ball_on=92, seed=seed
+        )
         if result.outcome == Outcome.PASS_COMPLETE:
             assert result.yards <= 8
 
@@ -129,7 +128,7 @@ def test_better_pass_rush_gets_more_sacks():
         sacks = 0
         for k in range(150):
             sim = PassPlaySim(
-                PASS_PLAYS[k % 5], COVERAGES[k % 3], OFFENSE, defense, 25, rng
+                PASS_PLAYS[k % 5], DEFENSE_CALLS[k % 7], OFFENSE, defense, 25, rng
             )
             sacks += sim.run()[0].outcome == Outcome.SACK
         return sacks
@@ -165,7 +164,8 @@ def test_no_rusher_waits_next_to_the_qb_without_a_sack():
     lingering = 0
     for seed in range(60):
         for play in PASS_PLAYS:
-            _, _, replay = run(play.name, COVERAGES[seed % 3].name, seed=seed)
+            call = DEFENSE_CALLS[seed % len(DEFENSE_CALLS)]
+            _, _, replay = run(play.name, call.name, seed=seed, mirror=seed % 2 == 1)
             qb = next(i for i, p in enumerate(replay.players) if p["slot"] == "QB")
             close = 0
             for f in replay.frames:

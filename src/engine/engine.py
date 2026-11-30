@@ -20,7 +20,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from src.engine.players import Lineup, Player, Skill
-from src.engine.plays import RUSHERS, ROUTES, SIT_ROUTES, Coverage, PassPlay, NICKEL
+from src.engine.defense import DefenseCall, Zone, set_defense
+from src.engine.formations import OL, mirrored
+from src.engine.plays import ROUTES, SIT_ROUTES, PassPlay
 from src.engine.replay import Body, Frame, Replay
 from src.game.calls import Outcome, PlayResult
 
@@ -32,6 +34,7 @@ GRAVITY = 10.7  # yards / s^2
 TACKLE_REACH = 1.1
 
 OFFENSE, DEFENSE = 0, 1
+_HELP_ZONE = Zone((9.0, 0.0), 5.0)  # a man defender with nobody to cover
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
@@ -83,14 +86,20 @@ class PassPlaySim:
     def __init__(
         self,
         play: PassPlay,
-        coverage: Coverage,
+        call: DefenseCall,
         offense: Lineup,
         defense: Lineup,
         ball_on: int,
         rng: np.random.Generator,
+        mirror: bool = False,
     ):
         self.play = play
-        self.coverage = coverage
+        self.call = call
+        self.mirror = mirror
+        spots = play.form.spots
+        if mirror:
+            spots = mirrored(spots)
+        self.setup = set_defense(call, spots)
         self.ball_on = ball_on
         self.yards_to_goal = 100 - ball_on
         self.rng = rng
@@ -99,16 +108,16 @@ class PassPlaySim:
         self.team: list[int] = []
         self.players: list[Player] = []
         start = []
-        for slot, xy in play.formation.items():
+        for slot, xy in spots.items():
             self.slots.append(slot)
             self.team.append(OFFENSE)
             self.players.append(offense.players[slot])
             start.append(xy)
-        for slot, xy in NICKEL.items():
+        for slot, xy in self.setup.spots.items():
             self.slots.append(slot)
             self.team.append(DEFENSE)
             self.players.append(defense.players[slot])
-            start.append(coverage.shift.get(slot, xy))
+            start.append(xy)
         self.n = len(self.slots)
         self.index = {slot: i for i, slot in enumerate(self.slots)}
         self.pos = np.array(start, dtype=float)
@@ -148,7 +157,7 @@ class PassPlaySim:
             dt=DT,
             ball_on=ball_on,
             play=play.name,
-            coverage=coverage.name,
+            coverage=call.name,
             players=[
                 {
                     "slot": self.slots[i],
@@ -184,26 +193,82 @@ class PassPlaySim:
         self.receivers = list(self.route_points)
 
     def _setup_protection(self) -> None:
-        pairs = {"DE_L": "LT", "DT_L": "LG", "DT_R": "RG", "DE_R": "RT"}
-        self.blocker_of = {self.index[r]: self.index[b] for r, b in pairs.items()}
-        self.rusher_of = {b: r for r, b in self.blocker_of.items()}
-        self.helper = self.index["C"]  # the center doubles the left DT
-        self.helped = self.index["DT_L"]
-        self.rushers = [self.index[r] for r in RUSHERS]
+        setup = self.setup
+        self.rushers = [self.index[r] for r in setup.rushers]
         self.engaged: dict[int, int] = {}  # rusher -> blocker
         self.meter: dict[int, float] = {}
         self.free_rushers: set[int] = set()
-        self.man = {self.index[d]: self.index[r] for d, r in self.coverage.man.items()}
+        self._assign_protection()
+        self.reads = [
+            (slot, t)
+            for slot, t in self.play.reads
+            if self.index.get(slot) in self.route_points
+        ]
+        self.man = {
+            self.index[d]: self.index[r]
+            for d, r in setup.man.items()
+            if self.index[r] in self.route_points
+        }
+        # A man defender whose man stays in to block helps over the middle.
+        for d, r in setup.man.items():
+            if self.index[r] not in self.route_points:
+                setup.zones[d] = setup.zones.get(d) or _HELP_ZONE
         self.man_cushion = {
             d: max(1.0, float(self.pos[d][0] - self.pos[r][0]))
             for d, r in self.man.items()
         }
-        self.zones = {self.index[d]: z for d, z in self.coverage.zones.items()}
+        self.zones = {self.index[d]: z for d, z in self.setup.zones.items()}
         # Small play-to-play variation: landmarks and how hard each man runs.
         self.zone_jitter = {d: self.rng.normal(0, 0.8, 2) for d in self.zones}
         self.pace = self.rng.normal(1.0, 0.03, self.n).clip(0.92, 1.05)
         # Downfield blocks after the catch: player -> (opponent, until).
         self.run_blocks: dict[int, tuple[int, float]] = {}
+
+    def _assign_protection(self) -> None:
+        """Match blockers to rushers by where they line up.
+
+        Each lineman takes the nearest rusher to his gap; a spare lineman
+        helps on the nearest rusher; a rusher left over is picked up by the
+        back if he's in the backfield, and otherwise comes free.
+        """
+        blockers = [self.index[s] for s in OL]
+        blockers += [self.index[s] for s in self.play.protect if s in self.index]
+        for b in blockers:
+            self.route_points.pop(b, None)
+        rushers = list(self.rushers)
+        pairs = sorted(
+            (abs(self.pos[b][1] - self.pos[r][1]) + 0.3 * abs(self.pos[r][0]), b, r)
+            for b in blockers
+            for r in rushers
+        )
+        self.blocker_of: dict[int, int] = {}  # rusher -> blocker
+        self.rusher_of: dict[int, int] = {}  # blocker -> rusher
+        for cost, b, r in pairs:
+            if cost > 3.5 or b in self.rusher_of or r in self.blocker_of:
+                continue
+            self.blocker_of[r] = b
+            self.rusher_of[b] = r
+        unblocked = [r for r in rushers if r not in self.blocker_of]
+        back = self.index.get("RB")
+        if unblocked and back is not None and back in self.route_points:
+            if self.pos[back][0] < -2:  # a back in the backfield checks first
+                r = min(unblocked, key=lambda r: abs(self.pos[r][1]))
+                self.blocker_of[r] = back
+                self.rusher_of[back] = r
+                self.route_points.pop(back)
+                blockers.append(back)
+                unblocked.remove(r)
+        self.free_rushers.update(unblocked)
+        # Someone is coming free off the snap: the QB knows, and throws hot.
+        self.hot = bool(unblocked)
+        self.helpers: dict[int, int] = {}  # spare blocker -> rusher he helps on
+        for b in blockers:
+            if b in self.rusher_of or not self.blocker_of:
+                continue
+            r = min(self.blocker_of, key=lambda r: _dist(self.pos[r], self.pos[b]))
+            self.helpers[b] = r
+        self.blockers = blockers
+        self.receivers = list(self.route_points)
 
     # ---------------------------------------------------------- helpers
 
@@ -268,7 +333,7 @@ class PassPlaySim:
         if self.team[i] == OFFENSE:
             if i == self.qb:
                 return self._decide_qb()
-            if i in self.rusher_of or i == self.helper:
+            if i in self.rusher_of or i in self.helpers:
                 return self._decide_blocker(i)
             if i in self.route_points:
                 return self._decide_receiver(i)
@@ -307,12 +372,14 @@ class PassPlaySim:
 
     def _decide_blocker(self, i: int) -> tuple[np.ndarray, float]:
         qb_pos = self.pos[self.qb]
-        if i == self.helper:
-            r = self.helped
+        if i in self.helpers:
+            r = self.helpers[i]
             if r in self.engaged:
-                side = np.array([-0.2, 0.9 if self.pos[r][1] > 0 else -0.9])
+                side = np.array(
+                    [-0.2, 0.9 if self.pos[r][1] > self.pos[i][1] else -0.9]
+                )
                 return self.pos[self.engaged[r]] + side, 1.0
-            return np.array([-1.6, 0.0]), 0.6
+            return np.array([-1.6, self.pos[i][1]]), 0.6
         r = self.rusher_of[i]
         if r in self.engaged:
             return self.pos[i], 0.0  # moved with the rusher in the block step
@@ -456,12 +523,16 @@ class PassPlaySim:
             here = self.pos[i]
             if _dist(here, self.pos[c]) < 3.0:
                 # Up close a defender plays the body in front of him.
-                return self.pos[c] + self.vel[c] * 0.15, 1.0
-            # Take a pursuit angle: run to where he'll be, allowing for
-            # seeing him a moment late.
-            cp = cp + cv * self.players[i].reaction_delay
-            t_hit = _intercept_time(cp - here, cv, self.top_speed[i])
-            return cp + cv * min(t_hit, 2.5), 1.0
+                aim = self.pos[c] + self.vel[c] * 0.15
+            else:
+                # Take a pursuit angle: run to where he'll be, allowing for
+                # seeing him a moment late.
+                cp = cp + cv * self.players[i].reaction_delay
+                t_hit = _intercept_time(cp - here, cv, self.top_speed[i])
+                aim = cp + cv * min(t_hit, 2.5)
+            # Run through the spot, not to it: a chaser who eases up as he
+            # nears a moving target never closes the last few yards.
+            return here + _unit(aim - here) * max(_dist(aim, here), 6.0), 1.0
         # Teammates of the carrier block the nearest pursuer.
         best = None
         for j in self.opponents(i):
@@ -516,8 +587,8 @@ class PassPlaySim:
                 vmax *= 0.35
             elif self.body[i] == Body.ENGAGED:
                 vmax *= 0.25
-            if i == self.carrier and self.phase == "pocket" and i != self.qb:
-                vmax *= 1.0
+            if i == self.carrier and self.phase == "run":
+                vmax *= 0.95  # running with the ball costs a step
             to = targets[i] - self.pos[i]
             d = math.hypot(to[0], to[1])
             if d < 0.05 or vmax <= 0:
@@ -604,7 +675,10 @@ class PassPlaySim:
                 + 0.25 * self.skill(b, Skill.STRENGTH)
                 + 0.15 * self.skill(b, Skill.AGILITY)
             )
-            if r == self.helped and _dist(self.pos[self.helper], self.pos[r]) < 2.2:
+            if any(
+                h_r == r and _dist(self.pos[h], self.pos[r]) < 2.2
+                for h, h_r in self.helpers.items()
+            ):
                 block *= 1.3
             drift = 0.30 + (rush - block) * 0.012
             m = self.meter[r] + drift * DT + 0.45 * math.sqrt(DT) * self.rng.normal()
@@ -667,9 +741,12 @@ class PassPlaySim:
         """
         qb = self.qb
         best = 9.0
-        reads = self.play.reads
-        look = reads[min(self.read_idx, len(reads) - 1)][0]
-        facing = _unit(self.pos[self.index[look]] - self.pos[qb])
+        reads = self.reads
+        if reads:
+            look = reads[min(self.read_idx, len(reads) - 1)][0]
+            facing = _unit(self.pos[self.index[look]] - self.pos[qb])
+        else:
+            facing = np.array([1.0, 0.0])
         for r in self.free_rushers:
             if self.body[r] != Body.RUNNING:
                 continue
@@ -686,17 +763,18 @@ class PassPlaySim:
             if self.t >= self.throw_decided_at + self._release_time():
                 self._throw(self.throw_target)
             return
-        if self.t < 0.7:
+        hurry = 0.55 if self.hot else 1.0
+        if self.t < 0.7 * hurry:
             return
         pressure = self._pressure_time()
-        self.under_pressure = pressure < 0.6
-        reads = self.play.reads
-        available = [(slot, rt) for slot, rt in reads if self.t >= rt]
+        self.under_pressure = pressure < 0.6 or self.hot
+        reads = self.reads
+        available = [(slot, rt) for slot, rt in reads if self.t >= rt * hurry]
         if not available:
             return
         if self.read_idx < len(reads):
             slot, rt = reads[self.read_idx]
-            if self.t >= rt:
+            if self.t >= rt * hurry:
                 if self.read_started is None:
                     self.read_started = self.t
                 r = self.index[slot]
@@ -976,7 +1054,7 @@ class PassPlaySim:
                 continue
             if self.t - self.last_tackle_try[j] < 0.7:
                 continue
-            if _dist(self.pos[j], self.pos[c]) > TACKLE_REACH:
+            if self._closest_approach(j, c) > TACKLE_REACH:
                 continue
             self.last_tackle_try[j] = self.t
             if self.rng.random() < self._tackle_probability(j, c):
@@ -991,6 +1069,19 @@ class PassPlaySim:
             self.body_until[j] = self.t + 0.8
             self.vel[c] *= 0.75
             self.event(f"{self.slots[c]} breaks a tackle by {self.slots[j]}")
+
+    def _closest_approach(self, a: int, b: int) -> float:
+        """How close two players came during the last tick, not just at its
+        end: head on they close almost a yard a tick and could pass through
+        each other between checks."""
+        prev = self.history[-1]
+        r0 = prev[a] - prev[b]
+        r1 = self.pos[a] - self.pos[b]
+        dr = r1 - r0
+        span = float(dr @ dr)
+        s = 0.0 if span < 1e-9 else min(1.0, max(0.0, -float(r0 @ dr) / span))
+        closest = r0 + dr * s
+        return math.hypot(closest[0], closest[1])
 
     def _fumble_check(self, tackler: int, carrier: int) -> None:
         force = self.mass[tackler] * math.hypot(*self.vel[tackler]) / 1500

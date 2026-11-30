@@ -14,12 +14,8 @@ from src.engine.players import (
     Lineup,
     identical_lineup,
 )
-from src.engine.plays import (
-    COVERAGES,
-    COVERAGES_BY_NAME,
-    PASS_PLAYS,
-    PASS_PLAYS_BY_NAME,
-)
+from src.engine.defense import DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME
+from src.engine.plays import PASS_PLAYS, PASS_PLAYS_BY_NAME
 from src.game.calls import DefenseCall, OffenseCall, PlayResult, PlayType
 from src.game.state import Phase
 from src.game.stub import StubResolver
@@ -53,17 +49,18 @@ class PlayEngineResolver:
             PASS_PLAYS_BY_NAME.get(offense.play_name)
             or PASS_PLAYS[self.rng.integers(len(PASS_PLAYS))]
         )
-        coverage = (
-            COVERAGES_BY_NAME.get(defense.play_name)
-            or COVERAGES[self.rng.integers(len(COVERAGES))]
+        call = (
+            DEFENSE_CALLS_BY_NAME.get(defense.play_name)
+            or DEFENSE_CALLS[self.rng.integers(len(DEFENSE_CALLS))]
         )
         sim = PassPlaySim(
             play,
-            coverage,
+            call,
             self.offense[s.possession],
             self.defense[s.defense],
             s.ball_on,
             self.rng,
+            mirror=bool(self.rng.integers(2)),
         )
         result, _ = sim.run()
         self.plays_run += 1
