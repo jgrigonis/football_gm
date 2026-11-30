@@ -15,19 +15,49 @@ from src.engine.formations import FORMATIONS, Formation
 # "sit" routes settle at their last point; the others keep going.
 ROUTES = {
     "go": [(3, 0.5), (45, 1.0)],
+    "fade": [(3, 1.0), (45, 3.0)],
     "seam": [(3, 0), (45, 0)],
     "slant": [(2.5, 0), (14, -11)],
     "hitch": [(5.5, 0), (4.5, 0.3)],
     "curl": [(11, 0), (9.5, -1.0)],
+    "comeback": [(14, 0), (12, 2.5)],
+    "quick_out": [(5, 0), (5.5, 10)],
     "out": [(10, 0), (10.5, 20)],
+    "short_in": [(5, 0), (5.5, -15)],
+    "in": [(10, 0), (10.5, -18)],
     "dig": [(12, 0), (12.5, -25)],
+    "drag": [(2, -2), (3, -30)],
+    "cross": [(7, -1), (14, -30)],
     "corner": [(11, 0), (24, 13)],
     "post": [(11, 0), (30, -14)],
+    "skinny_post": [(10, 0), (35, -6)],
     "flat": [(1, 2), (3.5, 8), (5, 12), (7, 13)],
+    "arrow": [(1, 3), (5, 11), (6, 14)],
+    "wheel": [(1, 3), (5, 7), (40, 8)],
     "stick": [(6, 0), (6, -0.5)],
+    "spot": [(5, -2), (5.5, -2.5)],
     "checkdown": [(2, 0.5), (5, 3)],
+    # Screens: the catch comes behind the line, with blockers out in front.
+    "bubble": [(-1.5, 2.0), (-1.0, 5.0)],
+    "tunnel": [(-1.0, -2.5), (-0.5, -4.5)],
+    "rb_screen": [(-1.0, 3.0), (0.5, 6.0)],
+    "te_screen": [(-1.5, -1.0), (-1.0, -2.5)],
 }
-SIT_ROUTES = {"hitch", "curl", "stick", "checkdown"}
+SIT_ROUTES = {
+    "hitch",
+    "curl",
+    "comeback",
+    "stick",
+    "spot",
+    "checkdown",
+    "bubble",
+    "tunnel",
+    "rb_screen",
+    "te_screen",
+}
+# Not a route: the receiver blocks the nearest defender in front of him.
+STALK = "stalk"
+GROUPS = ("quick", "dropback", "play_action", "screen", "situational")
 
 
 @dataclass(frozen=True)
@@ -37,60 +67,260 @@ class PassPlay:
     routes: dict[str, str]  # slot -> route
     # Read order with the earliest time (seconds after the snap) for each.
     reads: list[tuple[str, float]]
+    group: str = "dropback"
     drop_depth: float = 7.0
     # The RB checks for a blitz before releasing.
     rb_release_time: float = 0.9
     # Receivers who stay in to pass block (the line always does).
     protect: tuple[str, ...] = ()
+    # Play-action: "fake" shows a handoff, "boot" also rolls the QB out
+    # away from it.
+    action: str = ""
+    # Screens: the line lets the rush through, then leads for this slot.
+    screen: str = ""
     tags: tuple[str, ...] = field(default=())
 
     @property
     def form(self) -> Formation:
         return FORMATIONS[self.formation]
 
+    def __post_init__(self):
+        if self.group not in GROUPS:
+            raise ValueError(f"unknown group {self.group}")
+        for slot, route in self.routes.items():
+            if route != STALK and route not in ROUTES:
+                raise ValueError(f"{self.name}: unknown route {route}")
+            if slot not in self.form.spots:
+                raise ValueError(f"{self.name}: {slot} isn't in {self.formation}")
+        for slot in self.protect:
+            if slot not in self.form.spots:
+                raise ValueError(f"{self.name}: {slot} isn't in {self.formation}")
+
+
+def _p(name, formation, group, routes, reads, **kw) -> PassPlay:
+    return PassPlay(name, formation, routes, reads, group=group, **kw)
+
+
+DOUBLES, TRIPS, ACE, IFORM = (
+    "Shotgun Doubles",
+    "Shotgun Trips",
+    "Singleback Ace",
+    "I-Form",
+)
 
 PASS_PLAYS = [
-    PassPlay(
-        name="Slant-Flat",
-        formation="Shotgun Doubles",
-        routes={"X": "slant", "H": "flat", "Z": "go", "Y": "stick", "RB": "checkdown"},
-        reads=[("X", 0.85), ("H", 1.1), ("Y", 1.5), ("RB", 2.0)],
+    # --- quick game: three-step timing, the ball out by about 1.2 s
+    _p(
+        "Slant-Flat",
+        DOUBLES,
+        "quick",
+        {"X": "slant", "H": "flat", "Z": "go", "Y": "stick", "RB": "checkdown"},
+        [("X", 0.85), ("H", 1.1), ("Y", 1.5), ("RB", 2.0)],
         drop_depth=6.0,
     ),
-    PassPlay(
-        name="Smash",
-        formation="Shotgun Doubles",
-        routes={
-            "X": "hitch",
-            "H": "corner",
-            "Z": "hitch",
-            "Y": "corner",
-            "RB": "checkdown",
-        },
-        reads=[("H", 1.7), ("X", 1.0), ("Y", 2.0), ("Z", 1.2), ("RB", 2.4)],
+    _p(
+        "Stick",
+        TRIPS,
+        "quick",
+        {"Z": "fade", "H": "flat", "Y": "stick", "X": "slant", "RB": "checkdown"},
+        [("Y", 0.95), ("H", 0.9), ("X", 0.85), ("RB", 1.6)],
+        drop_depth=6.0,
     ),
-    PassPlay(
-        name="Four Verticals",
-        formation="Shotgun Doubles",
-        routes={"X": "go", "H": "seam", "Y": "seam", "Z": "go", "RB": "checkdown"},
-        reads=[("H", 1.9), ("Y", 2.1), ("X", 2.4), ("Z", 2.4), ("RB", 2.8)],
+    _p(
+        "Hitch",
+        DOUBLES,
+        "quick",
+        {"X": "hitch", "Z": "hitch", "H": "seam", "Y": "stick", "RB": "checkdown"},
+        [("X", 0.9), ("Z", 0.95), ("Y", 1.2), ("H", 1.6), ("RB", 1.8)],
+        drop_depth=6.0,
+    ),
+    _p(
+        "Spacing",
+        TRIPS,
+        "quick",
+        {"Z": "hitch", "H": "spot", "Y": "flat", "X": "hitch", "RB": "checkdown"},
+        [("H", 1.0), ("Y", 0.9), ("Z", 0.95), ("X", 1.0), ("RB", 1.6)],
+        drop_depth=6.0,
+    ),
+    _p(
+        "Bubble Screen",
+        TRIPS,
+        "quick",
+        {"H": "bubble", "Z": STALK, "Y": STALK, "X": "slant", "RB": "checkdown"},
+        [("H", 0.35), ("X", 0.85), ("RB", 1.6)],
+        drop_depth=5.5,
+    ),
+    _p(
+        "Fade",
+        DOUBLES,
+        "quick",
+        {"X": "fade", "Z": "fade", "H": "quick_out", "Y": "stick", "RB": "checkdown"},
+        [("X", 1.0), ("Z", 1.1), ("H", 1.0), ("Y", 1.2), ("RB", 1.8)],
+        drop_depth=6.0,
+    ),
+    # --- dropback: five-step, reads from about 1.4 s
+    _p(
+        "Mesh",
+        DOUBLES,
+        "dropback",
+        {"X": "go", "Z": "corner", "H": "drag", "Y": "drag", "RB": "arrow"},
+        [("H", 1.5), ("Y", 1.7), ("Z", 2.1), ("RB", 2.0), ("X", 2.6)],
+    ),
+    _p(
+        "Smash",
+        DOUBLES,
+        "dropback",
+        {"X": "hitch", "H": "corner", "Z": "hitch", "Y": "corner", "RB": "checkdown"},
+        [("H", 1.7), ("X", 1.0), ("Y", 2.0), ("Z", 1.2), ("RB", 2.4)],
+    ),
+    _p(
+        "Flood",
+        TRIPS,
+        "dropback",
+        {"Z": "go", "H": "out", "Y": "arrow", "X": "dig", "RB": "checkdown"},
+        [("H", 1.8), ("Y", 1.4), ("Z", 2.3), ("X", 2.4), ("RB", 2.6)],
+    ),
+    _p(
+        "Four Verticals",
+        DOUBLES,
+        "dropback",
+        {"X": "go", "H": "seam", "Y": "seam", "Z": "go", "RB": "checkdown"},
+        [("H", 1.9), ("Y", 2.1), ("X", 2.4), ("Z", 2.4), ("RB", 2.8)],
         drop_depth=7.5,
     ),
-    PassPlay(
-        name="Curl-Flat",
-        formation="Shotgun Doubles",
-        routes={"X": "curl", "H": "flat", "Z": "curl", "Y": "flat", "RB": "checkdown"},
-        reads=[("X", 1.6), ("H", 1.3), ("Z", 1.9), ("Y", 1.6), ("RB", 2.4)],
-    ),
-    PassPlay(
-        name="Dig-Post",
-        formation="Shotgun Doubles",
-        routes={"X": "post", "H": "dig", "Z": "out", "Y": "stick", "RB": "checkdown"},
-        reads=[("H", 2.0), ("X", 2.3), ("Z", 1.8), ("Y", 1.4), ("RB", 2.6)],
+    _p(
+        "Dagger",
+        DOUBLES,
+        "dropback",
+        {"X": "dig", "H": "seam", "Z": "go", "Y": "flat", "RB": "checkdown"},
+        [("H", 1.8), ("X", 2.2), ("Y", 1.4), ("Z", 2.4), ("RB", 2.6)],
         drop_depth=7.5,
+    ),
+    _p(
+        "Y-Cross",
+        DOUBLES,
+        "dropback",
+        {"Y": "cross", "X": "post", "Z": "comeback", "H": "flat", "RB": "checkdown"},
+        [("Y", 2.1), ("X", 2.4), ("Z", 1.9), ("H", 1.4), ("RB", 2.6)],
+        drop_depth=7.5,
+    ),
+    _p(
+        "Curl-Flat",
+        DOUBLES,
+        "dropback",
+        {"X": "curl", "H": "flat", "Z": "curl", "Y": "flat", "RB": "checkdown"},
+        [("X", 1.6), ("H", 1.3), ("Z", 1.9), ("Y", 1.6), ("RB", 2.4)],
+    ),
+    _p(
+        "Levels",
+        TRIPS,
+        "dropback",
+        {"Y": "short_in", "H": "in", "Z": "go", "X": "curl", "RB": "checkdown"},
+        [("H", 2.0), ("Y", 1.4), ("Z", 2.3), ("X", 1.8), ("RB", 2.6)],
+    ),
+    # --- play-action: a run fake first, so linebackers step up
+    _p(
+        "Boot",
+        ACE,
+        "play_action",
+        {"Y2": "arrow", "Y": "drag", "X": "comeback", "Z": "post"},
+        [("Y2", 1.6), ("Y", 2.1), ("X", 2.3), ("Z", 2.6)],
+        protect=("RB",),
+        action="boot",
+    ),
+    _p(
+        "Deep Shot",
+        IFORM,
+        "play_action",
+        {"X": "post", "FB": "wheel", "Z": "go"},
+        [("X", 2.5), ("FB", 2.3), ("Z", 2.8)],
+        protect=("Y", "RB"),
+        action="fake",
+        drop_depth=8.0,
+    ),
+    _p(
+        "Crossers",
+        ACE,
+        "play_action",
+        {"X": "cross", "Z": "in", "Y": "drag"},
+        [("X", 2.3), ("Z", 2.1), ("Y", 1.6)],
+        protect=("Y2", "RB"),
+        action="fake",
+    ),
+    _p(
+        "PA Slant",
+        DOUBLES,
+        "play_action",
+        {"X": "slant", "Z": "slant", "H": "seam"},
+        [("X", 1.1), ("Z", 1.2), ("H", 1.8)],
+        protect=("Y", "RB"),
+        action="fake",
+        drop_depth=6.5,
+    ),
+    _p(
+        "PA Power",
+        IFORM,
+        "play_action",
+        {"Y": "corner", "Z": "post", "X": "dig"},
+        [("Y", 2.0), ("X", 2.2), ("Z", 2.5)],
+        protect=("FB", "RB"),
+        action="fake",
+    ),
+    # --- screens: the line sets, lets the rush through and leads
+    _p(
+        "RB Screen",
+        DOUBLES,
+        "screen",
+        {"RB": "rb_screen", "X": "go", "Z": "go", "H": "seam", "Y": "seam"},
+        [("RB", 1.5)],
+        screen="RB",
+        rb_release_time=0.6,
+    ),
+    _p(
+        "WR Tunnel Screen",
+        DOUBLES,
+        "screen",
+        {"Z": "tunnel", "Y": STALK, "X": "go", "H": "seam", "RB": "checkdown"},
+        [("Z", 0.55), ("RB", 1.8)],
+        screen="Z",
+        drop_depth=6.0,
+    ),
+    _p(
+        "TE Screen",
+        ACE,
+        "screen",
+        {"Y": "te_screen", "X": "go", "Z": "go", "RB": "checkdown"},
+        [("Y", 1.4), ("RB", 2.0)],
+        protect=("Y2",),
+        screen="Y",
+    ),
+    # --- situational
+    _p(
+        "Hail Mary",
+        "Empty",
+        "situational",
+        {"X": "go", "H": "seam", "RB": "seam", "W": "seam", "Z": "go"},
+        [("H", 3.2), ("RB", 3.2), ("W", 3.2), ("X", 3.4), ("Z", 3.4)],
+        drop_depth=9.0,
+        tags=("hail_mary",),
+    ),
+    _p(
+        "Two-Point Rub",
+        TRIPS,
+        "situational",
+        {"Z": "slant", "H": "flat", "Y": "spot", "X": "fade", "RB": "checkdown"},
+        [("H", 0.9), ("Z", 1.0), ("Y", 1.2), ("X", 1.3), ("RB", 1.7)],
+        drop_depth=6.0,
+        tags=("two_point",),
     ),
 ]
 PASS_PLAYS_BY_NAME = {p.name: p for p in PASS_PLAYS}
+# Plays a coach calls on an ordinary down; the situational ones are called
+# for their situation.
+BASE_PASS_PLAYS = [p for p in PASS_PLAYS if p.group != "situational"]
+# Kneel and spike need no play data beyond a formation.
+KNEEL_FORMATION = "Victory"
+SPIKE_FORMATION = "Singleback Ace"
 
 
 # ------------------------------------------------------------------- runs
