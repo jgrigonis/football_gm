@@ -33,14 +33,23 @@ def test_game_lists_every_play_with_the_score_before_and_after(game):
     assert len(game["teams"]) == 2
 
 
-def test_every_snap_from_scrimmage_has_a_replay_and_kicks_do_not(client, game):
-    scrimmage = {"pass", "run", "kneel", "spike", "two_point"}
+def test_every_snap_has_a_replay_and_kickoffs_do_not(client, game):
+    engine = {
+        "pass",
+        "run",
+        "kneel",
+        "spike",
+        "two_point",
+        "punt",
+        "field_goal",
+        "pat_kick",
+    }
     passes = [p for p in game["plays"] if p["play_type"] == "pass"]
     runs = [p for p in game["plays"] if p["play_type"] == "run"]
     assert passes and runs
     assert all(p["has_replay"] for p in passes + runs)
     assert not any(
-        p["has_replay"] for p in game["plays"] if p["play_type"] not in scrimmage
+        p["has_replay"] for p in game["plays"] if p["play_type"] not in engine
     )
 
     play = passes[0]

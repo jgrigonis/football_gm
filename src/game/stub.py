@@ -37,9 +37,14 @@ PENALTY_RATE = 0.06
 
 
 def field_goal_probability(distance: int) -> float:
+    """An average kicker's make chance from ``distance`` yards, fitted to
+    the play engine's kicks: a slow slide with distance, then a cliff near
+    60 where an average leg runs out."""
     if distance > 66:
         return 0.0
-    return 0.99 / (1 + math.exp((distance - 54) / 4.5))
+    accuracy = min(0.99, 1.17 - 0.0075 * distance)
+    leg = 1 / (1 + math.exp((distance - 59.5) / 1.2))
+    return accuracy * leg
 
 
 class StubResolver:

@@ -55,6 +55,8 @@ BODIES = {
     "LB": (74, 240),
     "CB": (71, 195),
     "S": (72, 205),
+    "K": (73, 195),
+    "P": (74, 210),
 }
 
 
@@ -132,6 +134,8 @@ OFFENSE_SLOTS = {
     "C": ("OL", 60),
     "RG": ("OL", 64),
     "RT": ("OL", 76),
+    "K": ("K", 3),
+    "P": ("P", 8),
 }
 # Every defender any front can use; each front puts 11 of them on the field.
 DEFENSE_SLOTS = {

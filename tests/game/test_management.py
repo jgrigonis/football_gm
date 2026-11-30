@@ -64,8 +64,8 @@ def test_personality_decides_the_close_ones():
     assert call(CAUTIOUS, own_30) == "punt"
     assert call(BOLD, own_30) == "go"
     plan_bold = Coordinator(1, plan=GamePlan(aggressiveness=1.0))
-    assert call(plan_bold, fourth(1, 600, 65, 4)) == "go"
-    assert call(CAUTIOUS, fourth(1, 600, 65, 4)) == "field_goal"
+    assert call(plan_bold, fourth(1, 600, 67, 3)) == "go"
+    assert call(CAUTIOUS, fourth(1, 600, 67, 3)) == "field_goal"
 
 
 def _try(quarter, clock, lead_after_td):

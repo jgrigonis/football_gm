@@ -28,6 +28,13 @@ class Event:
     play_type: str = ""
     outcome: str = ""
     yards: int = 0
+    # Kicks: from the line to where the punt was caught, downed or recovered,
+    # and how far it came back. ``blocked`` is any blocked kick.
+    kick_yards: int = 0
+    return_yards: int = 0
+    blocked: bool = False
+    fair_catch: bool = False
+    downed: bool = False
     play_time: float = 0.0
     # Time that ran off between the previous play and this snap.
     runoff: float = 0.0

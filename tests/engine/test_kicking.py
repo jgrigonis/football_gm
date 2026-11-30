@@ -1,0 +1,162 @@
+import numpy as np
+
+from src.engine.kicking import (
+    CROSSBAR,
+    POST_HALF_WIDTH,
+    FieldGoalSim,
+    Flight,
+    PuntSim,
+    FG_DRAG,
+)
+from src.engine.players import DEFENSE_SLOTS, OFFENSE_SLOTS, Skill, identical_lineup
+from src.engine.resolver import PlayEngineResolver
+from src.game.calls import Outcome
+from src.game.events import EventKind
+from src.game.game import Game
+from src.game.simple_coach import SimpleCoach
+from src.game.stub import field_goal_probability
+
+OFFENSE = identical_lineup(OFFENSE_SLOTS)
+DEFENSE = identical_lineup(DEFENSE_SLOTS)
+
+
+def field_goal(distance, seed, kicking=OFFENSE):
+    sim = FieldGoalSim(kicking, DEFENSE, 117 - distance, np.random.default_rng(seed))
+    result, replay = sim.run()
+    return sim, result, replay
+
+
+def punt(ball_on, seed):
+    sim = PuntSim(OFFENSE, DEFENSE, ball_on, np.random.default_rng(seed))
+    result, replay = sim.run()
+    return sim, result, replay
+
+
+def make_rate(distance, n, kicking=OFFENSE):
+    good = 0
+    for seed in range(n):
+        _, r, _ = field_goal(distance, seed, kicking)
+        good += r.outcome == Outcome.FIELD_GOAL_GOOD
+    return good / n
+
+
+def test_a_kicked_ball_flies_and_comes_down():
+    f = Flight((0, 0, 0.1), (23.0, 0.0, 20.0), 1.0, FG_DRAG)
+    assert f.land_t > 3.0 and 50 < f.land[0] < 65
+    peak = max(f.position(t)[2] for t in np.arange(1.0, f.land_t, 0.1))
+    assert 10 < peak < 20
+
+
+def test_field_goals_get_harder_with_distance():
+    short, mid, long = (make_rate(d, 120) for d in (25, 45, 63))
+    assert short > 0.93 > mid > 0.7 > 0.2 > long
+
+
+def test_misses_come_wide_or_short_at_the_real_goalposts():
+    wide = short = 0
+    for seed in range(200):
+        sim, r, replay = field_goal(62, seed)
+        if r.outcome == Outcome.FIELD_GOAL_GOOD:
+            _, y, z = sim.cross
+            assert abs(y) < POST_HALF_WIDTH + 0.1 and z > CROSSBAR
+            continue
+        if sim.blocked:
+            continue
+        if sim.cross is None or sim.cross[2] < CROSSBAR:
+            short += 1
+        else:
+            wide += 1
+    assert short > wide  # a 62-yarder mostly comes up short
+
+
+def test_a_better_kicker_makes_more():
+    strong = identical_lineup(OFFENSE_SLOTS)
+    strong.players["K"].skills[Skill.KICK_POWER] = 90
+    strong.players["K"].skills[Skill.KICK_ACCURACY] = 90
+    assert make_rate(56, 150, strong) > make_rate(56, 150) + 0.1
+
+
+def test_the_coach_knows_the_make_curve():
+    for d in (30, 45, 58):
+        assert abs(make_rate(d, 150) - field_goal_probability(d)) < 0.1
+
+
+def test_some_kicks_are_blocked_and_the_ball_comes_loose():
+    blocked = [seed for seed in range(600) if field_goal(40, seed)[0].blocked]
+    assert 0.002 < len(blocked) / 600 < 0.05
+    sim, r, replay = field_goal(40, blocked[0])
+    assert r.blocked and r.outcome == Outcome.FIELD_GOAL_MISSED
+    assert any("Blocked" in text for _, text in replay.events)
+
+
+def test_extra_points():
+    good = 0
+    for seed in range(200):
+        sim = FieldGoalSim(
+            OFFENSE, DEFENSE, 85, np.random.default_rng(seed), extra_point=True
+        )
+        r, _ = sim.run()
+        good += r.outcome == Outcome.TRY_GOOD
+    assert 0.88 < good / 200 < 0.99
+
+
+def test_punts_hang_and_travel():
+    hang, gross = [], []
+    for seed in range(80):
+        sim, r, _ = punt(25, seed)
+        if sim.blocked:
+            continue
+        hang.append(sim.field_t - sim.kick_t)
+        gross.append(min(r.kick_yards, 75))
+    assert 4.2 < np.mean(hang) < 5.0
+    assert 43 < np.mean(gross) < 52
+
+
+def test_from_midfield_the_punter_pins_them_deep():
+    inside_20 = touchbacks = 0
+    n = 80
+    for seed in range(n):
+        sim, r, _ = punt(52, seed)
+        if sim.touchback:
+            touchbacks += 1
+        elif 100 - (52 + r.kick_yards) + r.return_yards <= 20:
+            inside_20 += 1
+    assert inside_20 / n > 0.5 and touchbacks / n < 0.25
+
+
+def test_every_kind_of_punt_ending_happens():
+    seen = set()
+    for seed in range(120):
+        sim, r, replay = punt(30, seed)
+        assert len(replay.frames) > 40 and len(replay.players) == 22
+        if r.fair_catch:
+            seen.add("fair catch")
+        elif r.downed:
+            seen.add("downed")
+        elif sim.touchback:
+            seen.add("touchback")
+        elif r.return_yards:
+            seen.add("return")
+    assert seen >= {"fair catch", "return", "downed"}
+
+
+def test_a_returned_punt_is_an_ordinary_carry():
+    for seed in range(60):
+        sim, r, replay = punt(30, seed)
+        if sim.carrier != sim.returner or sim.fumble or sim.end_reason == "touchdown":
+            continue
+        assert sim.end_reason in ("tackle", "out of bounds")
+        end = sim.pos[sim.returner][0]
+        assert r.return_yards == round(sim.catch_x - end)
+        return
+    raise AssertionError("no returns")
+
+
+def test_kicks_in_a_game_run_in_the_play_engine():
+    game = Game((SimpleCoach(1), SimpleCoach(2)), PlayEngineResolver(5), seed=5).play()
+    kinds = {
+        e.play_type
+        for e in game.events
+        if e.kind == EventKind.PLAY and e.replay is not None
+    }
+    assert {"punt", "pat_kick"} <= kinds

@@ -1,14 +1,15 @@
 """Plugs the play engine into the shared game layer.
 
-Every snap from scrimmage (runs, passes, kneels and spikes) and two-point
-tries run in the play engine. Kicks and extra points still go to the stub
-resolver until the kicking game arrives.
+Every snap from scrimmage (runs, passes, kneels, spikes, punts and field
+goals) and every try runs in the play engine. Kickoffs still go to the stub
+resolver until stage 2 of the complete game.
 """
 
 import numpy as np
 
 from src.engine.engine import PassPlaySim
 from src.engine.rungame import RunPlaySim
+from src.engine.kicking import FieldGoalSim, PuntSim
 from src.engine.situational import ClockPlaySim
 from src.engine.players import (
     DEFENSE_SLOTS,
@@ -52,6 +53,11 @@ class PlayEngineResolver:
     def resolve(self, game, offense: OffenseCall, defense: DefenseCall) -> PlayResult:
         s = game.state
         kind = offense.play_type
+        kick = self._kick(game, kind)
+        if kick is not None:
+            result, _ = kick.run()
+            self.plays_run += 1
+            return result
         scrimmage = s.phase == Phase.SCRIMMAGE and kind in _SCRIMMAGE
         two_point = s.phase == Phase.TRY and kind == PlayType.TWO_POINT
         if not (scrimmage or two_point):
@@ -80,6 +86,34 @@ class PlayEngineResolver:
         if two_point:
             return _try_result(result, 100 - ball_on)
         return result
+
+    def _kick(self, game, kind: PlayType):
+        s = game.state
+        mirror = bool(self.rng.integers(2))
+        kicking = self.offense[s.possession]
+        receiving = self.defense[s.defense]
+        if s.phase == Phase.SCRIMMAGE and kind == PlayType.PUNT:
+            return PuntSim(kicking, receiving, s.ball_on, self.rng, mirror)
+        if s.phase == Phase.SCRIMMAGE and kind == PlayType.FIELD_GOAL:
+            return FieldGoalSim(
+                kicking,
+                receiving,
+                s.ball_on,
+                self.rng,
+                mirror,
+                hold_depth=game.rules.fg_snap_depth,
+            )
+        if s.phase == Phase.TRY and kind == PlayType.PAT_KICK:
+            return FieldGoalSim(
+                kicking,
+                receiving,
+                game.try_spot(kind),
+                self.rng,
+                mirror,
+                hold_depth=game.rules.fg_snap_depth,
+                extra_point=True,
+            )
+        return None
 
     def _play(self, name: str, kind: PlayType, s, two_point: bool):
         named = RUN_PLAYS_BY_NAME.get(name) or PASS_PLAYS_BY_NAME.get(name)

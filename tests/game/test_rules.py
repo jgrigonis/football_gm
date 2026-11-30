@@ -450,3 +450,65 @@ def test_overtime_can_end_in_a_tie():
     game, res, (home, _) = ot_game(clock=0.0, score=(20, 20))
     game.step()
     assert game.state.phase == Phase.OVER and game.state.winner is None
+
+
+def _punt(game, resolver, coach, **kw):
+    snap(
+        game,
+        resolver,
+        coach,
+        PlayResult(Outcome.PUNT, play_time=8.0, **kw),
+        call=OffenseCall(PlayType.PUNT),
+    )
+
+
+def test_a_fair_catch_and_a_downed_punt_give_the_ball_at_the_spot():
+    game, resolver, (home, _) = scrimmage_game(ball_on=30, down=4, distance=6)
+    _punt(game, resolver, home, kick_yards=48, fair_catch=True)
+    s = game.state
+    assert (
+        s.possession == 1 and s.ball_on == 22 and "fair catch" in game.events[-1].text
+    )
+    game, resolver, (home, _) = scrimmage_game(ball_on=50, down=4, distance=6)
+    _punt(game, resolver, home, kick_yards=46, downed=True)
+    assert game.state.ball_on == 4 and "downed" in game.events[-1].text
+
+
+def test_a_muffed_punt_recovered_by_the_kicking_team_is_a_new_set_of_downs():
+    game, resolver, (home, _) = scrimmage_game(ball_on=30, down=4, distance=6)
+    _punt(game, resolver, home, kick_yards=44, kicking_team_ball=True)
+    s = game.state
+    assert s.possession == 0 and s.ball_on == 74 and s.down == 1
+
+
+def test_a_blocked_punt():
+    # Recovered by the return team behind the line, and run in.
+    game, resolver, (home, _) = scrimmage_game(ball_on=20, down=4, distance=6)
+    _punt(game, resolver, home, blocked=True, kick_yards=-12, return_yards=12)
+    s = game.state
+    assert s.score == [0, 6] and s.possession == 1
+    # Recovered by the kicking team short of the line to gain: turned over.
+    game, resolver, (home, _) = scrimmage_game(ball_on=40, down=4, distance=6)
+    _punt(game, resolver, home, blocked=True, kick_yards=-9, kicking_team_ball=True)
+    s = game.state
+    assert s.possession == 1 and s.ball_on == 69
+
+
+def test_a_blocked_field_goal_returned():
+    game, resolver, (home, _) = scrimmage_game(ball_on=70, down=4, distance=6)
+    snap(
+        game,
+        resolver,
+        home,
+        PlayResult(
+            Outcome.FIELD_GOAL_MISSED,
+            blocked=True,
+            kick_yards=-8,
+            return_yards=20,
+            play_time=5.0,
+        ),
+        call=OffenseCall(PlayType.FIELD_GOAL),
+    )
+    s = game.state
+    assert s.possession == 1 and s.ball_on == 100 - 62 + 20
+    assert "blocked" in game.events[-1].text
