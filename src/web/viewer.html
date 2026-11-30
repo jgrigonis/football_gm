@@ -164,7 +164,9 @@ const PRE_S = 0.8, POST_S = 2.2, SNAP_S = 0.35;
 function buildTrack(R, meta) {
   const dt = R.dt, F = R.frames, n = R.players.length, LOS = meta.ball_on;
   const PRE = Math.round(PRE_S / dt), POST = Math.round(POST_S / dt);
-  const P = R.players, qb = P.findIndex(p => p.slot === 'QB');
+  const P = R.players, kick = P.findIndex(p => p.slot === 'QB') < 0;
+  // On a kick there's no QB: the holder or punter takes the snap, and the ball's flight comes from the engine.
+  const qb = kick ? P.findIndex(p => p.slot === 'P' && p.team === 0) : P.findIndex(p => p.slot === 'QB');
   const evT = re => { const e = R.events.find(e => re.test(e.text)); return e ? e.t : null; };
   const throwT = evT(/^(Pass to|Thrown away)/);
   const wx = (j, i) => -F[j].p[2 * i + 1], wz = (j, i) => LOS + F[j].p[2 * i];
@@ -216,7 +218,7 @@ function buildTrack(R, meta) {
       setS(i, s); st[i] += dt; dist[i] += sp * dt;
     }
     let ball;
-    if (t < SNAP_S) {
+    if (t < SNAP_S && !kick) {
       const u = t / SNAP_S;
       ball = { m: 'free', x: lerp(0, x[qb] + 0.2, u), y: 0.2 + u * 1.1 + Math.sin(u * PI) * 0.3, z: lerp(LOS, z[qb] + 0.25, u) };
     } else if (c >= 0) ball = { m: 'hold', who: c, grip: c === qb && caughtBy < 0 };
@@ -294,6 +296,21 @@ function drawField(teams) {
 }
 const apron = new THREE.Mesh(new THREE.PlaneGeometry(W + 24, 150), new THREE.MeshLambertMaterial({ color: 0x356f2e }));
 apron.rotation.x = -PI / 2; apron.position.set(0, -0.02, 50); apron.receiveShadow = true; scene.add(apron);
+// Goalposts on both end lines: a 10 ft crossbar, uprights 18 ft 6 in apart
+// and 35 ft tall, on a gooseneck set back off the end line.
+{
+  const gold = new THREE.MeshStandardMaterial({ color: 0xf2cc1a, roughness: 0.45 });
+  const bar = (len, r) => new THREE.CylinderGeometry(r, r, len, 10);
+  for (const [z, back] of [[-10, -2], [110, 2]]) {
+    const g = new THREE.Group(); g.position.set(0, 0, z);
+    const post = new THREE.Mesh(bar(10 / 3, 0.12), gold); post.position.set(0, 5 / 3, back); g.add(post);
+    const neck = new THREE.Mesh(bar(Math.abs(back), 0.1), gold); neck.rotation.x = PI / 2; neck.position.set(0, 10 / 3, back / 2); g.add(neck);
+    const cross = new THREE.Mesh(bar(18.5 / 3, 0.07), gold); cross.rotation.z = PI / 2; cross.position.y = 10 / 3; g.add(cross);
+    for (const s of [-1, 1]) { const u = new THREE.Mesh(bar(35 / 3, 0.06), gold); u.position.set(s * 18.5 / 6, 10 / 3 + 35 / 6, 0); g.add(u); }
+    g.traverse(m => { m.castShadow = true; });
+    scene.add(g);
+  }
+}
 const tvLine = col => { const m = new THREE.Mesh(new THREE.PlaneGeometry(W, 0.22), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.85, depthWrite: false })); m.rotation.x = -PI / 2; m.position.y = 0.015; scene.add(m); return m; };
 const losLine = tvLine(0x2f7bff), fdLine = tvLine(0xffd21f);
 {
@@ -444,8 +461,8 @@ const sitText = m => `${ddText(m)}${m.down ? ` at ${spotText(m.ball_on, m.team)}
 // Engine event text names slots ("Tackled by NB"); the broadcast says numbers.
 function eventText(text) {
   if (!cur.R) return text;
-  const qbNum = cur.R.players.find(p => p.slot === 'QB').number;
-  let out = text.replace(/\bthe QB\b/g, `#${qbNum}`);
+  const qb = cur.R.players.find(p => p.slot === 'QB');
+  let out = qb ? text.replace(/\bthe QB\b/g, `#${qb.number}`) : text;
   const slots = cur.R.players.map(p => p.slot).sort((a, b) => b.length - a.length);
   for (const s of slots) { const p = cur.R.players.find(q => q.slot === s); out = out.replace(new RegExp(`\\b${s}\\b`, 'g'), `#${p.number}`); }
   return out;
@@ -479,7 +496,7 @@ async function loadPlay(i) {
   losLine.position.z = meta.ball_on; losLine.visible = !!meta.down;
   fdLine.position.z = Math.min(100, meta.ball_on + meta.distance); fdLine.visible = meta.down > 0 && meta.ball_on + meta.distance < 100;
   tNow = 0; playing = true; snapCam = true; endedAt = null;
-  $('pc').textContent = R ? `${R.play} vs ${R.coverage}` : (KICKS[meta.play_type] || meta.play_type);
+  $('pc').textContent = R ? (R.coverage ? `${R.play} vs ${R.coverage}` : R.play) : (KICKS[meta.play_type] || meta.play_type);
   $('ev').textContent = R ? '' : 'Kicks are not animated yet';
   $('bBig').textContent = meta.text;
   $('bSub').textContent = `${qtrText(meta.quarter)} ${clockText(meta.clock)} · ${abbr(offense)} ${sitText(meta)}`;

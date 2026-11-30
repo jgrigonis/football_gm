@@ -5,8 +5,8 @@ uv run python -m src.engine.calibrate --games 100 --seed 7
 
 The targets are per team per game, from recent NFL seasons (the design
 doc's calibration table). Each has a tolerance; a stat outside it is
-flagged. Kicking still uses the stub resolver, so FG% and XP% measure the
-stub, not the engine.
+flagged. Kickoffs still use the stub resolver; punts, field goals and
+extra points run in the play engine.
 """
 
 import argparse
@@ -43,6 +43,9 @@ TARGETS = [
     Target("Turnovers", 1.2, 0.3, "{:.2f}"),
     Target("FG %", 0.85, 0.06, "{:.0%}"),
     Target("XP %", 0.95, 0.03, "{:.0%}"),
+    Target("Gross punt", 47.3, 1.5),
+    Target("Net punt", 42.0, 1.5),
+    Target("Punt return", 9.8, 2.0),
 ]
 
 
@@ -56,6 +59,7 @@ def league_stats(
     teams = []
     third = [0, 0]
     kicks = {"field_goal": [0, 0], "pat_kick": [0, 0]}
+    punts = []  # (gross, net, returned yards or None)
     for g_seed in range(seed, seed + games):
         make = COACHES[coach]
         coaches = (make(g_seed * 3 + 1), make(g_seed * 3 + 2))
@@ -67,6 +71,13 @@ def league_stats(
             if e.play_type in ("run", "pass") and e.down == 3:
                 third[1] += 1
                 third[0] += bool(e.first_down or e.points)
+            if e.play_type == "punt" and not e.blocked and not e.penalty_accepted:
+                to_goal = 100 - e.ball_on
+                gross = min(e.kick_yards, to_goal)
+                touchback = e.kick_yards >= to_goal
+                net = gross - e.return_yards - (20 if touchback else 0)
+                returned = e.return_yards if "returned" in e.text else None
+                punts.append((gross, net, returned))
             if e.play_type in kicks:
                 kicks[e.play_type][1] += 1
                 kicks[e.play_type][0] += e.outcome in ("field_goal_good", "try_good")
@@ -89,7 +100,14 @@ def league_stats(
         "Turnovers": sum(t.turnovers for t in teams) / n,
         "FG %": kicks["field_goal"][0] / max(kicks["field_goal"][1], 1),
         "XP %": kicks["pat_kick"][0] / max(kicks["pat_kick"][1], 1),
+        "Gross punt": _mean([p[0] for p in punts]),
+        "Net punt": _mean([p[1] for p in punts]),
+        "Punt return": _mean([p[2] for p in punts if p[2] is not None]),
     }
+
+
+def _mean(xs) -> float:
+    return sum(xs) / len(xs) if xs else 0.0
 
 
 def report(stats: dict[str, float]) -> list[tuple[Target, float, bool]]:

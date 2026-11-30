@@ -430,34 +430,31 @@ class Game:
                 info,
             )
         elif o == Outcome.PUNT:
-            landing = st.ball_on + r.kick_yards
-            info.turnover = True
-            if landing >= 100:
-                info.text = f"Punt {r.kick_yards} yards for a touchback."
-                self._give_ball(
-                    st,
-                    1 - team,
-                    self.rules.punt_touchback,
-                    self.rules.punt_touchback,
-                    info,
-                )
-            else:
-                info.text = (
-                    f"Punt {r.kick_yards} yards, returned {_yards(r.return_yards)}."
-                )
-                self._give_ball(
-                    st,
-                    1 - team,
-                    100 - landing + r.return_yards,
-                    self.rules.punt_touchback,
-                    info,
-                )
+            self._punt(st, r, info)
         elif o == Outcome.FIELD_GOAL_GOOD:
             distance = self.field_goal_distance(st.ball_on)
             info.text = f"{distance}-yard field goal is good."
             st.score[team] += 3
             info.points[team] = 3
             self._set_kickoff(st, team)
+        elif o == Outcome.FIELD_GOAL_MISSED and r.blocked:
+            distance = self.field_goal_distance(st.ball_on)
+            info.text = f"{distance}-yard field goal is blocked!"
+            if r.kicking_team_ball:
+                info.text += " Recovered by the kicking team."
+                self._advance(st, r.kick_yards, info)
+            else:
+                info.turnover = True
+                spot = st.ball_on + r.kick_yards
+                if r.return_yards:
+                    info.text += f" Returned {_yards(r.return_yards)}."
+                self._give_ball(
+                    st,
+                    1 - team,
+                    100 - spot + r.return_yards,
+                    self.rules.turnover_touchback,
+                    info,
+                )
         elif o == Outcome.FIELD_GOAL_MISSED:
             distance = self.field_goal_distance(st.ball_on)
             info.text = f"{distance}-yard field goal is no good."
@@ -466,6 +463,42 @@ class Game:
             spot = max(100 - kick_spot, self.rules.missed_fg_min_spot)
             self._give_ball(st, 1 - team, spot, self.rules.turnover_touchback, info)
         return info
+
+    def _punt(self, st: GameState, r: PlayResult, info: PlayInfo) -> None:
+        team = st.possession
+        landing = st.ball_on + r.kick_yards
+        if r.blocked:
+            info.text = "Punt blocked!"
+            if r.kicking_team_ball:
+                info.text += " Recovered by the kicking team."
+                self._advance(st, r.kick_yards, info)
+                return
+        elif r.kicking_team_ball:
+            # A muff or a fumble on the return: the kicking team's ball where
+            # it recovered, with a new set of downs.
+            info.text = (
+                f"Punt {r.kick_yards} yards. Fumbled, recovered by the kicking team!"
+            )
+            if landing >= 100:
+                self._touchdown(st, team, info)
+            else:
+                self._first_down(st, landing)
+            return
+        elif landing >= 100:
+            info.text = f"Punt {r.kick_yards} yards for a touchback."
+        elif r.fair_catch:
+            info.text = f"Punt {r.kick_yards} yards, fair catch."
+        elif r.downed:
+            how = "out of bounds" if r.out_of_bounds else "downed"
+            info.text = f"Punt {r.kick_yards} yards, {how}."
+        else:
+            info.text = f"Punt {r.kick_yards} yards, returned {_yards(r.return_yards)}."
+        info.turnover = True
+        if landing >= 100 and not r.blocked:
+            spot = self.rules.punt_touchback
+        else:
+            spot = 100 - landing + r.return_yards
+        self._give_ball(st, 1 - team, spot, self.rules.punt_touchback, info)
 
     def field_goal_distance(self, ball_on: int) -> int:
         return 100 - ball_on + self.rules.fg_snap_depth + self.rules.end_zone_depth
@@ -751,6 +784,11 @@ class Game:
                 play_type=call.play_type.value,
                 outcome=result.outcome.value,
                 yards=result.yards,
+                kick_yards=result.kick_yards,
+                return_yards=result.return_yards,
+                blocked=result.blocked,
+                fair_catch=result.fair_catch,
+                downed=result.downed,
                 play_time=result.play_time,
                 runoff=runoff,
                 first_down=info.first_down,

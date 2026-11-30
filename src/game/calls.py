@@ -127,5 +127,13 @@ class PlayResult:
     kick_yards: int = 0
     return_spot: int | None = None
     penalty: Penalty | None = None
+    # Kicks: a blocked kick, a fair catch, and a loose ball (a muff, a block,
+    # a fumble on the return) that ends up with the kicking team. On a punt,
+    # ``kick_yards`` is where the ball was caught, downed or recovered, from
+    # the line of scrimmage; on a blocked field goal, where it was recovered.
+    blocked: bool = False
+    fair_catch: bool = False
+    downed: bool = False  # a punt nobody returned: downed, dead or out of bounds
+    kicking_team_ball: bool = False
     # The play engine's replay (positions per tick); None from other engines.
     replay: Any = field(default=None, compare=False, repr=False)

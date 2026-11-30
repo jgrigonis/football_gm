@@ -67,7 +67,10 @@ def test_two_minute_drill_down_three():
         game = scenario(seed, 4, 100, 25, lead=-3, timeouts=[1, 3])
         events = play_out(game)
         ours = plays(events, team=0)
-        assert not any(e.play_type == "kneel" for e in ours)
+        # (A drive that wins it and gets the ball back may kneel.)
+        assert not any(
+            e.play_type == "kneel" and e.score[0] <= e.score[1] for e in ours
+        )
         assert all(e.play_type != "punt" or e.down == 4 for e in ours)
         # Hurry-up: the clock barely runs between our snaps.
         assert all(e.runoff <= 13 for e in ours if e.play_type in ("run", "pass"))
