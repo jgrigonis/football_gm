@@ -1,0 +1,250 @@
+"""The AI coordinator's play calling.
+
+Every play in the playbook gets a weight, and one is drawn at random, so the
+calls are sensible but never fully predictable (design doc, AI coordinator):
+
+1. Start from the game plan: run/pass balance, then each play's base
+   weight, with the plan's favorite concepts boosted.
+2. Fit the situation: down and distance, field zone, the clock. A play that
+   doesn't fit (a sneak on 2nd and 9, four verticals from the 8) gets little
+   or no weight.
+3. Adjust for this game: lean into concepts that are working, by success
+   rate, as much as the coach's Adaptability allows.
+4. Self-scout: cut the weight of calls it has leaned on lately.
+5. Matchups: a hook for boosting plays that attack a ratings edge; every
+   player is identical until the ratings milestone, so it is flat for now.
+
+The coach's Play calling sharpens the draw toward the best-weighted plays.
+Game management (4th downs, clock, timeouts) still comes from the
+SimpleCoach base until stage 4 replaces it.
+"""
+
+import math
+from dataclasses import dataclass, field
+
+from src.engine.plays import BASE_PASS_PLAYS, RUN_PLAYS, PassPlay, RunPlay
+from src.game.calls import PlayType, Tempo
+from src.game.events import EventKind
+from src.game.game import Game
+from src.game.simple_coach import SimpleCoach
+from src.game.state import GameState
+
+Play = PassPlay | RunPlay
+
+# Plays that need room behind the defense.
+DEEP = {"Four Verticals", "Deep Shot", "PA Power", "Fade", "Dagger"}
+SELF_SCOUT_WINDOW = 8  # recent calls the coach remembers
+
+
+@dataclass
+class GamePlan:
+    """Set before kickoff by a human GM or the AI head coach."""
+
+    pass_rate: float = 0.52  # base share of pass calls on early downs
+    aggressiveness: float = 0.5  # 0 conservative .. 1 aggressive
+    favorites: dict[str, float] = field(default_factory=dict)  # play -> boost
+    tempo: Tempo = Tempo.NORMAL
+    blitz_rate: float = 0.3
+
+
+@dataclass
+class Personality:
+    """A coach's own tendencies and ratings (1-100 like player skills)."""
+
+    aggressiveness: float = 50.0
+    pass_lean: float = 0.0  # added to the plan's pass rate (-0.15 .. 0.15)
+    play_calling: float = 60.0
+    clock_management: float = 60.0
+    adaptability: float = 60.0
+
+
+@dataclass
+class Situation:
+    down: int
+    distance: int
+    to_goal: int
+    hurrying: bool
+    killing_clock: bool
+
+    @property
+    def short(self) -> bool:
+        return self.distance <= 3
+
+    @property
+    def long(self) -> bool:
+        return self.distance >= 8
+
+
+def situation_fit(play: Play, s: Situation) -> float:
+    """How well ``play`` fits the situation, as a weight multiplier."""
+    name = play.name
+    if isinstance(play, RunPlay):
+        if name == "QB Sneak":
+            return 4.0 if s.distance <= 1 else 0.0
+        w = 1.0
+        downhill = play.scheme in ("inside_zone", "power", "duo")
+        if s.short:
+            w *= (
+                1.5
+                if downhill
+                else 0.7
+                if play.scheme in ("toss", "outside_zone")
+                else 1.0
+            )
+        if s.to_goal <= 3:
+            w *= 1.6 if downhill else 0.6
+        if play.scheme == "draw":
+            w *= 1.8 if s.long else 0.3 if s.short else 1.0
+        if s.hurrying:
+            w *= 1.5 if play.scheme == "draw" else 0.5
+        return w
+    w = 1.0
+    group = play.group
+    if group == "quick":
+        w *= 1.5 if s.short else 0.6 if s.distance >= 10 else 1.0
+        w *= 1.4 if s.to_goal <= 20 else 1.0
+        w *= 1.3 if s.hurrying else 1.0
+    elif group == "dropback":
+        w *= 1.5 if s.long else 0.6 if s.short else 1.0
+        w *= 0.5 if s.to_goal <= 10 else 1.0
+        w *= 1.2 if s.hurrying else 1.0
+    elif group == "play_action":
+        w *= 1.4 if s.down <= 2 else 0.3 if s.long else 0.8
+        w *= 0.2 if s.hurrying else 1.0
+    elif group == "screen":
+        w *= 1.5 if s.long else 0.5 if s.short else 1.0
+        w *= 0.3 if s.to_goal <= 10 else 1.0
+        w *= 0.5 if s.hurrying else 1.0
+    if name in DEEP:
+        w *= 0.25 if s.to_goal < 25 else 1.0
+        w *= 0.5 if s.killing_clock else 1.0
+    return w
+
+
+def success(down: int, distance: int, yards: int) -> bool:
+    """The usual success-rate yardsticks: 40% of the distance on 1st down,
+    60% on 2nd, all of it on 3rd and 4th."""
+    need = {1: 0.4, 2: 0.6}.get(down, 1.0) * distance
+    return yards >= need
+
+
+class Coordinator(SimpleCoach):
+    def __init__(
+        self,
+        seed: int = 0,
+        plan: GamePlan | None = None,
+        personality: Personality | None = None,
+        playbook: list[Play] | None = None,
+    ):
+        super().__init__(seed)
+        self.plan = plan or GamePlan()
+        self.personality = personality or Personality()
+        book = playbook or [*RUN_PLAYS, *BASE_PASS_PLAYS]
+        self.runs = [p for p in book if isinstance(p, RunPlay)]
+        self.passes = [
+            p for p in book if isinstance(p, PassPlay) and p.group != "situational"
+        ]
+        self.calls: list[str] = []  # our play calls, in order
+        self.results: dict[str, list[bool]] = {}  # play -> successes
+        self._pending: tuple[str, int] | None = None  # (play, team)
+        self._seen = 0  # game events already read
+
+    # ------------------------------------------------------------ learning
+
+    def observe(self, game: Game, team: int) -> None:
+        """Read the plays since our last call and score our own."""
+        events = game.events
+        for e in events[self._seen :]:
+            if e.kind != EventKind.PLAY or self._pending is None:
+                continue
+            name, us = self._pending
+            if e.team == us and e.play_type in ("run", "pass"):
+                ok = success(e.down, e.distance, e.yards) and not e.turnover
+                self.results.setdefault(name, []).append(ok)
+                self._pending = None
+        self._seen = len(events)
+
+    def working(self, play: Play) -> float:
+        """Lean into what's working, and away from what isn't."""
+        mine = self.results.get(play.name, [])
+        group = [
+            ok
+            for p in (*self.runs, *self.passes)
+            if _family(p) == _family(play)
+            for ok in self.results.get(p.name, [])
+        ]
+        adapt = self.personality.adaptability / 100.0
+        w = 1.0
+        for outcomes, scale in ((mine, 1.2), (group, 0.8)):
+            n = len(outcomes)
+            if n:
+                rate = sum(outcomes) / n
+                w *= math.exp(scale * adapt * (rate - 0.45) * n / (n + 3))
+        return w
+
+    def self_scout(self, play: Play) -> float:
+        recent = self.calls[-SELF_SCOUT_WINDOW:].count(play.name)
+        return 0.6**recent
+
+    def matchup(self, play: Play) -> float:
+        """Hook for attacking a ratings edge (our best receiver against
+        their weakest corner). Flat until players have real ratings."""
+        return 1.0
+
+    # --------------------------------------------------------------- calls
+
+    def situation(self, s: GameState, team: int) -> Situation:
+        return Situation(
+            down=s.down,
+            distance=s.distance,
+            to_goal=s.yards_to_goal,
+            hurrying=self.hurrying(s, team),
+            killing_clock=self.late(s, 300) and s.lead(team) > 0,
+        )
+
+    def pass_rate(self, game: Game, team: int) -> float:
+        base = super().pass_rate(game, team)
+        shift = (self.plan.pass_rate - 0.52) + self.personality.pass_lean
+        return min(0.95, max(0.05, base + shift))
+
+    def weights(self, game: Game, team: int, kind: PlayType) -> dict[str, float]:
+        sit = self.situation(game.state, team)
+        pool = self.runs if kind == PlayType.RUN else self.passes
+        out = {}
+        for p in pool:
+            w = situation_fit(p, sit)
+            if w <= 0:
+                continue
+            w *= self.plan.favorites.get(p.name, 1.0)
+            w *= self.working(p) * self.self_scout(p) * self.matchup(p)
+            out[p.name] = w
+        return out
+
+    def play_name(self, game: Game, team: int, play: PlayType) -> str:
+        self.observe(game, team)
+        s = game.state
+        if (
+            play == PlayType.PASS
+            and s.quarter in (2, 4)
+            and s.clock <= 6
+            and 45 <= s.yards_to_goal <= 75
+            and (s.quarter == 2 or s.lead(team) < 0)
+        ):
+            name = "Hail Mary"
+        else:
+            weights = self.weights(game, team, play)
+            if not weights:
+                return ""
+            sharp = 0.6 + self.personality.play_calling / 100 * 0.8
+            names = list(weights)
+            w = [weights[n] ** sharp for n in names]
+            total = sum(w)
+            name = names[self.rng.choice(len(names), p=[x / total for x in w])]
+        self.calls.append(name)
+        self._pending = (name, team)
+        return name
+
+
+def _family(play: Play) -> str:
+    """Concept family for 'what's working': run scheme or pass group."""
+    return play.scheme if isinstance(play, RunPlay) else play.group
