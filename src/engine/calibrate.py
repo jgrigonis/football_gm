@@ -17,6 +17,7 @@ from src.engine.resolver import PlayEngineResolver
 from src.game.boxscore import box_score
 from src.game.events import EventKind
 from src.game.game import Game
+from src.game.ai.coordinator import Coordinator
 from src.game.simple_coach import SimpleCoach
 
 
@@ -45,13 +46,19 @@ TARGETS = [
 ]
 
 
-def league_stats(games: int, seed: int = 0) -> dict[str, float]:
+COACHES = {"coordinator": Coordinator, "simple": SimpleCoach}
+
+
+def league_stats(
+    games: int, seed: int = 0, coach: str = "coordinator"
+) -> dict[str, float]:
     """Per-team-per-game stats over ``games`` all-average games."""
     teams = []
     third = [0, 0]
     kicks = {"field_goal": [0, 0], "pat_kick": [0, 0]}
     for g_seed in range(seed, seed + games):
-        coaches = (SimpleCoach(g_seed * 3 + 1), SimpleCoach(g_seed * 3 + 2))
+        make = COACHES[coach]
+        coaches = (make(g_seed * 3 + 1), make(g_seed * 3 + 2))
         game = Game(coaches, PlayEngineResolver(g_seed), seed=g_seed).play()
         teams += box_score(game.events, game.time_of_possession)
         for e in game.events:
@@ -95,9 +102,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--games", type=int, default=40)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--coach", choices=list(COACHES), default="coordinator")
     args = parser.parse_args()
     start = time.time()
-    rows = report(league_stats(args.games, args.seed))
+    rows = report(league_stats(args.games, args.seed, args.coach))
     print(f"{args.games} all-average games in {time.time() - start:.0f}s\n")
     print(f"{'Stat':22s}{'League':>10s}{'Target':>10s}  In range")
     for t, value, ok in rows:

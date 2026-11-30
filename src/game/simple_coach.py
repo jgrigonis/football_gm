@@ -101,15 +101,24 @@ class SimpleCoach:
             if choice is not None:
                 return OffenseCall(choice, tempo)
 
-        p_pass = 0.52
-        if self.hurrying(s, team) or (self.late(s, 300) and lead < 0):
-            p_pass = 0.85
-        elif self.late(s, 300) and lead > 0:
-            p_pass = 0.3
-        elif s.down == 3 and s.distance >= 5:
-            p_pass = 0.85
+        p_pass = self.pass_rate(game, team)
         play = PlayType.PASS if self.rng.random() < p_pass else PlayType.RUN
-        return OffenseCall(play, tempo)
+        return OffenseCall(play, tempo, self.play_name(game, team, play))
+
+    def pass_rate(self, game: Game, team: int) -> float:
+        s = game.state
+        lead = s.lead(team)
+        if self.hurrying(s, team) or (self.late(s, 300) and lead < 0):
+            return 0.85
+        if self.late(s, 300) and lead > 0:
+            return 0.3
+        if s.down == 3 and s.distance >= 5:
+            return 0.85
+        return 0.52
+
+    def play_name(self, game: Game, team: int, play: PlayType) -> str:
+        """The play to run; empty leaves the choice to the resolver."""
+        return ""
 
     def _tempo(self, s: GameState, team: int) -> Tempo:
         if self.hurrying(s, team):
