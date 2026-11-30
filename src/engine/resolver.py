@@ -1,14 +1,15 @@
 """Plugs the play engine into the shared game layer.
 
-Runs and passes from scrimmage run in the play engine. Everything it doesn't
-model yet (kicks, tries, kneels, spikes) still goes to the stub resolver, so
-full games keep working while the engine grows milestone by milestone.
+Every snap from scrimmage (runs, passes, kneels and spikes) and two-point
+tries run in the play engine. Kicks and extra points still go to the stub
+resolver until the kicking game arrives.
 """
 
 import numpy as np
 
 from src.engine.engine import PassPlaySim
 from src.engine.rungame import RunPlaySim
+from src.engine.situational import ClockPlaySim
 from src.engine.players import (
     DEFENSE_SLOTS,
     OFFENSE_SLOTS,
@@ -17,12 +18,13 @@ from src.engine.players import (
 )
 from src.engine.defense import DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME
 from src.engine.plays import (
-    PASS_PLAYS,
+    BASE_PASS_PLAYS,
     PASS_PLAYS_BY_NAME,
     RUN_PLAYS,
     RUN_PLAYS_BY_NAME,
+    RunPlay,
 )
-from src.game.calls import DefenseCall, OffenseCall, PlayResult, PlayType
+from src.game.calls import DefenseCall, OffenseCall, Outcome, PlayResult, PlayType
 from src.game.state import Phase
 from src.game.stub import StubResolver
 
@@ -50,33 +52,48 @@ class PlayEngineResolver:
     def resolve(self, game, offense: OffenseCall, defense: DefenseCall) -> PlayResult:
         s = game.state
         kind = offense.play_type
-        if s.phase != Phase.SCRIMMAGE or kind not in (PlayType.PASS, PlayType.RUN):
+        scrimmage = s.phase == Phase.SCRIMMAGE and kind in _SCRIMMAGE
+        two_point = s.phase == Phase.TRY and kind == PlayType.TWO_POINT
+        if not (scrimmage or two_point):
             return self.stub.resolve(game, offense, defense)
         call = (
             DEFENSE_CALLS_BY_NAME.get(defense.play_name)
             or DEFENSE_CALLS[self.rng.integers(len(DEFENSE_CALLS))]
         )
-        if kind == PlayType.RUN:
-            play = RUN_PLAYS_BY_NAME.get(offense.play_name) or self._pick_run(s)
-            sim_class = RunPlaySim
-        else:
-            play = (
-                PASS_PLAYS_BY_NAME.get(offense.play_name)
-                or PASS_PLAYS[self.rng.integers(len(PASS_PLAYS))]
-            )
-            sim_class = PassPlaySim
-        sim = sim_class(
-            play,
+        ball_on = game.try_spot(kind) if two_point else s.ball_on
+        args = (
             call,
             self.offense[s.possession],
             self.defense[s.defense],
-            s.ball_on,
+            ball_on,
             self.rng,
-            mirror=bool(self.rng.integers(2)),
         )
+        mirror = bool(self.rng.integers(2))
+        if kind in (PlayType.KNEEL, PlayType.SPIKE):
+            sim = ClockPlaySim(kind.value, *args, mirror=mirror)
+        else:
+            play = self._play(offense.play_name, kind, s, two_point)
+            sim_class = RunPlaySim if isinstance(play, RunPlay) else PassPlaySim
+            sim = sim_class(play, *args, mirror=mirror)
         result, _ = sim.run()
         self.plays_run += 1
+        if two_point:
+            return _try_result(result, 100 - ball_on)
         return result
+
+    def _play(self, name: str, kind: PlayType, s, two_point: bool):
+        named = RUN_PLAYS_BY_NAME.get(name) or PASS_PLAYS_BY_NAME.get(name)
+        if named:
+            return named
+        if two_point:
+            # Run or pass is the coach's call when he names one; otherwise
+            # a coin flip between the try special and a downhill run.
+            if self.rng.random() < 0.5:
+                return PASS_PLAYS_BY_NAME["Two-Point Rub"]
+            return RUN_PLAYS_BY_NAME["Power" if self.rng.random() < 0.5 else "Duo"]
+        if kind == PlayType.RUN:
+            return self._pick_run(s)
+        return self._pick_pass(s)
 
     def _pick_run(self, s):
         """No play named: a sneak on a yard to go, otherwise any other run."""
@@ -84,6 +101,28 @@ class PlayEngineResolver:
             return RUN_PLAYS_BY_NAME["QB Sneak"]
         runs = [p for p in RUN_PLAYS if "short" not in p.tags]
         return runs[self.rng.integers(len(runs))]
+
+    def _pick_pass(self, s):
+        """No play named: a Hail Mary on the last snap of a half from too
+        far out to throw for the end zone, otherwise any base pass."""
+        last_snap = s.quarter in (2, 4) and s.clock <= 6
+        if last_snap and 45 <= s.ball_on <= 75:
+            return PASS_PLAYS_BY_NAME["Hail Mary"]
+        return BASE_PASS_PLAYS[self.rng.integers(len(BASE_PASS_PLAYS))]
+
+
+_SCRIMMAGE = (PlayType.RUN, PlayType.PASS, PlayType.KNEEL, PlayType.SPIKE)
+
+
+def _try_result(result: PlayResult, to_goal: int) -> PlayResult:
+    """A two-point try is good if the ball crosses the goal line."""
+    gained = result.outcome in (Outcome.RUN, Outcome.PASS_COMPLETE)
+    good = gained and result.yards >= to_goal
+    return PlayResult(
+        Outcome.TRY_GOOD if good else Outcome.TRY_FAILED,
+        play_time=result.play_time,
+        replay=result.replay,
+    )
 
 
 class PassOnlyCoach:

@@ -22,7 +22,8 @@ import numpy as np
 from src.engine.players import Lineup, Player, Skill
 from src.engine.defense import DefenseCall, Zone, set_defense
 from src.engine.formations import OL, mirrored
-from src.engine.plays import ROUTES, SIT_ROUTES, PassPlay
+from src.engine.concepts import Concepts
+from src.engine.plays import ROUTES, SIT_ROUTES, STALK, PassPlay
 from src.engine.replay import Body, Frame, Replay
 from src.game.calls import Outcome, PlayResult
 
@@ -70,17 +71,18 @@ class Ball:
     arrive_t: float
     target: int  # intended receiver
     throwaway: bool = False
+    end_z: float = 1.2  # height it comes down to: hands, or the turf
 
     def position(self, t: float) -> tuple[float, float, float]:
         span = max(self.arrive_t - self.launch_t, 1e-6)
         s = min(max((t - self.launch_t) / span, 0.0), 1.0)
         xy = self.start + (self.end - self.start) * s
         peak = GRAVITY * span * span / 8
-        z = 2.0 + 4 * peak * s * (1 - s) - 0.8 * s
+        z = 2.0 + 4 * peak * s * (1 - s) - (2.0 - self.end_z) * s
         return float(xy[0]), float(xy[1]), float(z)
 
 
-class PassPlaySim:
+class PassPlaySim(Concepts):
     """Runs one pass play. Build it, call run(), read result and replay."""
 
     # A tackled carrier keeps this share of his speed for this many seconds
@@ -153,6 +155,7 @@ class PassPlaySim:
 
         self._setup_routes()
         self._setup_protection()
+        self._setup_concepts()
         self.read_idx = 0
         self.read_started = None
         self.throw_decided_at: float | None = None
@@ -186,6 +189,8 @@ class PassPlaySim:
         self.route_sits: dict[int, bool] = {}
         self.break_time: dict[int, float] = {}
         for slot, route in self.play.routes.items():
+            if route == STALK:
+                continue
             i = self.index[slot]
             x0, y0 = self.pos[i]
             out = 1.0 if y0 > 0.5 else -1.0
@@ -256,7 +261,12 @@ class PassPlaySim:
             self.rusher_of[b] = r
         unblocked = [r for r in rushers if r not in self.blocker_of]
         back = self.index.get("RB")
-        if unblocked and back is not None and back in self.route_points:
+        if (
+            unblocked
+            and back is not None
+            and back in self.route_points
+            and self.play.screen != "RB"
+        ):
             if self.pos[back][0] < -2:  # a back in the backfield checks first
                 r = min(unblocked, key=lambda r: abs(self.pos[r][1]))
                 self.blocker_of[r] = back
@@ -336,16 +346,27 @@ class PassPlaySim:
             return here, 0.0
         if self.phase == "run":
             return self._decide_run_phase(i)
+        if i in self.run_blocks and self.t < self.run_blocks[i][1]:
+            return here, 0.0
         if self.team[i] == OFFENSE:
+            fake = self._fake_spot(i) if self.fake_until else None
+            if fake is not None:
+                return fake, 0.8
             if i == self.qb:
                 return self._decide_qb()
+            if i in self.escorts:
+                return self._decide_escort(i)
             if i in self.rusher_of or i in self.helpers:
                 return self._decide_blocker(i)
             if i in self.route_points:
                 return self._decide_receiver(i)
+            if i in self.stalkers:
+                return self._decide_stalker(i)
             return here, 0.0
         if i in self.rushers:
             return self._decide_rusher(i)
+        if self._bitten(i):
+            return self._decide_bite(i)
         if self.phase == "air" and self._breaks_on_ball(i):
             return self.ball.end, 1.0
         if i in self.man:
@@ -357,8 +378,8 @@ class PassPlaySim:
     def _decide_qb(self) -> tuple[np.ndarray, float]:
         qb = self.qb
         here = self.pos[qb]
-        spot = np.array([-self.play.drop_depth, 0.0])
-        if self.phase != "pocket" or self.t < 0.9:
+        spot = self._qb_spot()
+        if self.phase != "pocket" or self.t < 0.9 + self.fake_until:
             return spot, 1.0
         # Slide away from a free rusher bearing down.
         threat = None
@@ -371,8 +392,8 @@ class PassPlaySim:
             # A step or two away from him, staying in the pocket.
             away = _unit(here - self.perceived(qb, threat[1]))
             target = here + away * 1.5
-            target[0] = min(max(target[0], -self.play.drop_depth - 2), -3.0)
-            target[1] = float(np.clip(target[1], -4, 4))
+            target[0] = min(max(target[0], spot[0] - 2), -3.0)
+            target[1] = float(np.clip(target[1], spot[1] - 4, spot[1] + 4))
             return target, 0.35
         return spot, 0.4
 
@@ -423,17 +444,39 @@ class PassPlaySim:
             return np.array([-4.3, y]), 0.3
         if self.phase == "air" and self.ball and i == self.ball.target:
             if self.t >= self.ball.launch_t + self.players[i].reaction_delay * 0.6:
-                return self.ball.end, 1.0
+                # Attack the ball: run through the catch point, don't pull up
+                # short of it.
+                end = self.ball.end
+                to = end - self.pos[i]
+                if math.hypot(to[0], to[1]) > 1.0:
+                    return end + _unit(to) * 2.0, 1.0
+                return end, 1.0
         pts = self.route_points[i]
         step = self.route_step[i]
+        if (
+            self.route_sits[i]
+            and step == len(pts) - 2
+            and _dist(pts[-2], pts[-1]) < 2.0
+            and _dist(self.pos[i], pts[-2]) < 3.0
+        ):
+            # Settling into a sit: throttle down into the spot rather than
+            # running through the stem at full speed.
+            self.route_step[i] = step = len(pts) - 1
+            self.break_time[i] = self.t
         target = pts[step]
         if _dist(self.pos[i], target) < 0.9 and step < len(pts) - 1:
             self.route_step[i] = step + 1
             self.break_time[i] = self.t
             target = pts[step + 1]
-        if step == len(pts) - 1 and self.route_sits[i]:
-            if _dist(self.pos[i], target) < 0.6:
-                return target, 0.0
+        step = self.route_step[i]
+        if step == len(pts) - 1:
+            if self.route_sits[i]:
+                if _dist(self.pos[i], target) < 0.6:
+                    return target, 0.0
+            elif len(pts) > 1:
+                # The last leg keeps going: run through its end point.
+                target = target + _unit(pts[-1] - pts[-2]) * 10.0
+                target[1] = float(np.clip(target[1], -SIDELINE + 1.0, SIDELINE - 1.0))
         target = target.copy()
         target[0] = min(target[0], self.yards_to_goal + 8)
         return target, 1.0
@@ -538,7 +581,7 @@ class PassPlaySim:
                 aim = cp + cv * min(t_hit, 2.5)
             # Run through the spot, not to it: a chaser who eases up as he
             # nears a moving target never closes the last few yards.
-            return here + _unit(aim - here) * max(_dist(aim, here), 6.0), 1.0
+            return here + _unit(aim - here) * max(_dist(aim, here), 9.0), 1.0
         # Teammates of the carrier block the nearest pursuer.
         best = None
         for j in self.opponents(i):
@@ -577,7 +620,7 @@ class PassPlaySim:
             steer[1] -= np.sign(here[1]) * 0.6
         if steer[0] * d < 0.25:
             steer[0] = 0.25 * d
-        return here + _unit(steer) * 5.0, 1.0
+        return here + _unit(steer) * 9.0, 1.0
 
     # -------------------------------------------------------------- move
 
@@ -600,7 +643,9 @@ class PassPlaySim:
             if d < 0.05 or vmax <= 0:
                 want = np.zeros(2)
             else:
-                speed = min(vmax, math.sqrt(2 * self.accel[i] * d))
+                # Brake a little under full deceleration so a player
+                # pulling up stops on his spot instead of a stride past it.
+                speed = min(vmax, math.sqrt(1.4 * self.accel[i] * d))
                 want = to / d * speed
             dv = want - self.vel[i]
             agility = 0.7 + 0.006 * self.skill(i, Skill.AGILITY)
@@ -643,6 +688,7 @@ class PassPlaySim:
     def contests(self) -> None:
         if self.phase in ("pocket", "air"):
             self._blocks()
+            self._concept_contests()
         if self.phase == "pocket":
             self._sack_check()
             if self.phase == "pocket":
@@ -691,7 +737,7 @@ class PassPlaySim:
                 for h, h_r in self.helpers.items()
             ):
                 block *= 1.3
-            drift = 0.30 + (rush - block) * 0.012
+            drift = 0.42 + (rush - block) * 0.012
             m = self.meter[r] + drift * DT + 0.45 * math.sqrt(DT) * self.rng.normal()
             m = max(m, -1.0)
             self.meter[r] = m
@@ -731,7 +777,7 @@ class PassPlaySim:
         for r in self.free_rushers:
             if self.body[r] != Body.RUNNING:
                 continue
-            if _dist(self.pos[r], self.pos[qb]) > 1.2:  # arm's length
+            if _dist(self.pos[r], self.pos[qb]) > 1.4:  # arm's length, or a dive
                 continue
             p = self._tackle_probability(r, qb)
             if self.rng.random() < p:
@@ -774,8 +820,11 @@ class PassPlaySim:
             if self.t >= self.throw_decided_at + self._release_time():
                 self._throw(self.throw_target)
             return
+        if self._screen_decision():
+            return
         hurry = 0.55 if self.hot else 1.0
-        if self.t < 0.7 * hurry:
+        first = min((rt for _, rt in self.reads), default=0.7)
+        if self.t < min(0.7, first) * hurry:
             return
         pressure = self._pressure_time()
         self.under_pressure = pressure < 0.6 or self.hot
@@ -830,24 +879,43 @@ class PassPlaySim:
         loft = 1 - 0.3 * min(1.0, max(0.0, dist - 18) / 30)
         return v * loft
 
-    def _aim(self, r: int, seen_by: int) -> tuple[np.ndarray, float]:
-        """Where to put the ball for receiver ``r``, and the flight time."""
+    def _aim(
+        self, r: int, seen_by: int, releasing: bool = False
+    ) -> tuple[np.ndarray, float]:
+        """Where to put the ball for receiver ``r``, and the flight time.
+
+        Deciding, the QB allows for his release still to come; ``releasing``
+        means the ball is leaving his hand now."""
         qb_pos = self.pos[self.qb]
-        rp = self.perceived(seen_by, r)
-        rv = self.perceived_vel(seen_by, r)
-        sitting = (
-            self.route_sits.get(r)
-            and self.route_step.get(r, 0) == len(self.route_points[r]) - 1
-            and _dist(rp, self.route_points[r][-1]) < 1.5
-        )
-        if sitting:
-            rv = np.zeros(2)
-        flight = 0.3
-        aim = rp
         # The QB sees him a moment late, so he leads by that much more.
         seen_late = self.players[seen_by].reaction_delay
+        rp = self.perceived(seen_by, r)
+        rv = self.perceived_vel(seen_by, r)
+        rp = rp + rv * seen_late
+        if releasing:
+            # Throwing with anticipation: a QB who knows the route puts it
+            # where the receiver is going, not only where he was seen.
+            w = 0.1 + 0.006 * self.skill(self.qb, Skill.AWARENESS)
+            rp = w * self.pos[r] + (1 - w) * rp
+            rv = w * self.vel[r] + (1 - w) * rv
+        settling = (
+            self.route_sits.get(r)
+            and self.route_step.get(r, 0) == len(self.route_points[r]) - 1
+        )
+        spot = self.route_points[r][-1] if settling else None
+        if settling and float((spot - rp) @ rv) <= 0:
+            # Past his spot: throw to where he'll pull up.
+            speed = math.hypot(rv[0], rv[1])
+            rp = rp + rv * speed / (2 * self.accel[r])
+            rv = np.zeros(2)
+            spot = None
+        flight = 0.3
+        aim = rp
+        release = 0.0 if releasing else self._release_time()
         for _ in range(3):
-            aim = rp + rv * (flight + self._release_time() + seen_late)
+            aim = rp + rv * (flight + release)
+            if spot is not None and _dist(rp, aim) >= _dist(rp, spot):
+                aim = spot.copy()  # he'll be sitting in his spot by then
             aim[1] = float(np.clip(aim[1], -SIDELINE + 0.8, SIDELINE - 0.8))
             aim[0] = min(aim[0], self.yards_to_goal + 9)
             dist = _dist(aim, qb_pos)
@@ -898,14 +966,14 @@ class PassPlaySim:
 
     def _throw(self, r: int) -> None:
         qb = self.qb
-        aim, flight = self._aim(r, qb)
+        aim, flight = self._aim(r, qb, releasing=True)
         dist = _dist(aim, self.pos[qb])
         acc_skill = (
             self.skill(qb, Skill.SHORT_ACCURACY)
             if dist < 15
             else self.skill(qb, Skill.DEEP_ACCURACY)
         )
-        sd = 0.25 + dist * (0.02 + (70 - acc_skill) * 0.0004)
+        sd = 0.4 + dist * (0.035 + (70 - acc_skill) * 0.0006)
         if self.under_pressure:
             sd *= 1.0 + (100 - self.skill(qb, Skill.COMPOSURE)) * 0.01
         aim = aim + self.rng.normal(0, sd, 2)
@@ -969,9 +1037,9 @@ class PassPlaySim:
             q = 1 - dj / reach_j
             bs = self.skill(j, Skill.BALL_SKILLS) / 60
             if in_reach:
-                p_int, p_def = 0.12 * q * bs, 0.5 * q * bs
+                p_int, p_def = 0.2 * q * bs, 0.5 * q * bs
             else:
-                p_int, p_def = 0.45 * q * bs, 0.35 * q
+                p_int, p_def = 0.7 * q * bs, 0.25 * q
             roll = self.rng.random()
             if roll < p_int:
                 self.event(f"Intercepted by {self.slots[j]}")

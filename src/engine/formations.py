@@ -107,6 +107,17 @@ FORMATIONS = {
             Y2=(-1.2, -4.3),
             Z=(-1.0, 9.0),
         ),
+        # Kneel-downs: two up-backs beside the QB and a safety deep.
+        _f(
+            "Victory",
+            "22",
+            under_center=True,
+            FB=(-2.6, -1.6),
+            H=(-2.6, 1.6),
+            RB=(-9.0, 0.0),
+            Y=(-1.2, 4.3),
+            Y2=(-1.2, -4.3),
+        ),
     ]
 }
 

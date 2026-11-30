@@ -125,10 +125,16 @@ def test_better_pass_rush_gets_more_sacks():
         for slot in ("DE_L", "DT_L", "DT_R", "DE_R"):
             defense.players[slot].skills[Skill.PASS_RUSH] = rush
         rng = np.random.default_rng(7)
+        dropbacks = [p for p in PASS_PLAYS if p.group == "dropback"]
         sacks = 0
         for k in range(150):
             sim = PassPlaySim(
-                PASS_PLAYS[k % 5], DEFENSE_CALLS[k % 7], OFFENSE, defense, 25, rng
+                dropbacks[k % len(dropbacks)],
+                DEFENSE_CALLS[k % 7],
+                OFFENSE,
+                defense,
+                25,
+                rng,
             )
             sacks += sim.run()[0].outcome == Outcome.SACK
         return sacks
@@ -151,7 +157,7 @@ def test_a_full_game_of_pass_plays_runs_end_to_end():
     plays = [e for e in game.events if e.kind == EventKind.PLAY]
     replayed = [e for e in plays if e.replay is not None]
     assert resolver.plays_run == len(replayed) > 80
-    assert all(e.play_type == "pass" for e in replayed)
+    assert all(e.play_type in ("pass", "kneel", "spike") for e in replayed)
     # No runs were called from scrimmage.
     assert not any(e.play_type == "run" for e in plays)
     box = box_score(game.events, game.time_of_possession)

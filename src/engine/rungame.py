@@ -48,7 +48,7 @@ class RunPlaySim(PassPlaySim):
     # A back running downhill falls forward for a yard or two when he's hit.
     FALL = (0.65, 0.5)
     # Backs running downhill in traffic break more first hits.
-    TACKLE_BASE = 2.2
+    TACKLE_BASE = 2.0
 
     def __init__(
         self,
@@ -74,6 +74,9 @@ class RunPlaySim(PassPlaySim):
         self.route_sits = {}
         self.break_time = {}
         self.receivers = []
+
+    def _setup_concepts(self) -> None:
+        pass  # pass-play concepts don't apply
 
     def _setup_protection(self) -> None:
         play: RunPlay = self.play
@@ -490,7 +493,7 @@ class RunPlaySim(PassPlaySim):
         lane = np.array([max(here[0] + 1.0, 1.5), self.lane_y])
         # Gap schemes: be patient and let the pullers get there first.
         patient = self.scheme in ("power", "counter") and self.t - self.handed_at < 0.5
-        return here + _unit(lane - here) * 6.0, (0.7 if patient else 1.0)
+        return here + _unit(lane - here) * 9.0, (0.7 if patient else 1.0)
 
     def _lead_blocker(self) -> int | None:
         """A puller or fullback still on his way to his man ahead of the ball."""
@@ -511,8 +514,8 @@ class RunPlaySim(PassPlaySim):
         the most open, seen as well as his Vision lets him."""
         here = self.pos[c]
         vision = self.skill(c, Skill.VISION)
-        noise = (100 - vision) * 0.02
-        horizon = 3.0 + vision * 0.06
+        noise = (100 - vision) * 0.035
+        horizon = 7.0
         d = self.side
         lanes = list(self.aim_y + np.arange(-5.0, 5.01, 1.0))
         lanes.append(self.aim_y + d * 8.0)  # bounce it
