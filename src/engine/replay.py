@@ -32,7 +32,8 @@ class Replay:
     ball_on: int
     play: str
     coverage: str
-    players: list[dict]  # slot, team (0 offense, 1 defense), position, number
+    # slot, team (0 offense, 1 defense), position, number, height (in), weight (lb)
+    players: list[dict]
     frames: list[Frame] = field(default_factory=list)
     events: list[tuple[float, str]] = field(default_factory=list)
     summary: str = ""

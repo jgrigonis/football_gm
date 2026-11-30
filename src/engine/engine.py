@@ -155,6 +155,8 @@ class PassPlaySim:
                     "team": self.team[i],
                     "position": p[i].position,
                     "number": p[i].number,
+                    "height": p[i].height,
+                    "weight": p[i].weight,
                 }
                 for i in range(self.n)
             ],
