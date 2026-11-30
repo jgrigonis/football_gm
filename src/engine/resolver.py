@@ -1,8 +1,8 @@
 """Plugs the play engine into the shared game layer.
 
 Every snap from scrimmage (runs, passes, kneels, spikes, punts and field
-goals) and every try runs in the play engine. Kickoffs still go to the stub
-resolver until stage 2 of the complete game.
+goals), every try and every free kick (kickoffs, onside and safety kicks)
+runs in the play engine.
 """
 
 import numpy as np
@@ -10,6 +10,7 @@ import numpy as np
 from src.engine.engine import PassPlaySim
 from src.engine.rungame import RunPlaySim
 from src.engine.kicking import FieldGoalSim, PuntSim
+from src.engine.kickoff import KickoffSim, free_kick_lineup
 from src.engine.situational import ClockPlaySim
 from src.engine.players import (
     DEFENSE_SLOTS,
@@ -25,7 +26,15 @@ from src.engine.plays import (
     RUN_PLAYS_BY_NAME,
     RunPlay,
 )
-from src.game.calls import DefenseCall, OffenseCall, Outcome, PlayResult, PlayType
+from src.game.calls import (
+    FAKE_FIELD_GOAL,
+    FAKE_PUNT,
+    DefenseCall,
+    OffenseCall,
+    Outcome,
+    PlayResult,
+    PlayType,
+)
 from src.game.state import Phase
 from src.game.stub import StubResolver
 
@@ -53,7 +62,7 @@ class PlayEngineResolver:
     def resolve(self, game, offense: OffenseCall, defense: DefenseCall) -> PlayResult:
         s = game.state
         kind = offense.play_type
-        kick = self._kick(game, kind)
+        kick = self._kick(game, kind, offense.play_name)
         if kick is not None:
             result, _ = kick.run()
             self.plays_run += 1
@@ -87,13 +96,15 @@ class PlayEngineResolver:
             return _try_result(result, 100 - ball_on)
         return result
 
-    def _kick(self, game, kind: PlayType):
+    def _kick(self, game, kind: PlayType, name: str = ""):
         s = game.state
         mirror = bool(self.rng.integers(2))
         kicking = self.offense[s.possession]
         receiving = self.defense[s.defense]
         if s.phase == Phase.SCRIMMAGE and kind == PlayType.PUNT:
-            return PuntSim(kicking, receiving, s.ball_on, self.rng, mirror)
+            return PuntSim(
+                kicking, receiving, s.ball_on, self.rng, mirror, fake=name == FAKE_PUNT
+            )
         if s.phase == Phase.SCRIMMAGE and kind == PlayType.FIELD_GOAL:
             return FieldGoalSim(
                 kicking,
@@ -102,6 +113,7 @@ class PlayEngineResolver:
                 self.rng,
                 mirror,
                 hold_depth=game.rules.fg_snap_depth,
+                fake=name == FAKE_FIELD_GOAL,
             )
         if s.phase == Phase.TRY and kind == PlayType.PAT_KICK:
             return FieldGoalSim(
@@ -112,6 +124,23 @@ class PlayEngineResolver:
                 mirror,
                 hold_depth=game.rules.fg_snap_depth,
                 extra_point=True,
+            )
+        free = {
+            PlayType.KICKOFF: "kickoff",
+            PlayType.ONSIDE_KICK: "onside",
+            PlayType.SAFETY_KICK: "safety",
+        }.get(kind)
+        if s.phase in (Phase.KICKOFF, Phase.SAFETY_KICK) and free:
+            t = s.possession
+            return KickoffSim(
+                free_kick_lineup(self.offense[t], self.defense[t]),
+                free_kick_lineup(self.offense[1 - t], self.defense[1 - t]),
+                s.ball_on,
+                self.rng,
+                mirror,
+                kind=free,
+                landing_zone=game.rules.landing_zone,
+                setup_line=game.rules.setup_line,
             )
         return None
 

@@ -97,11 +97,15 @@ class SimpleCoach:
         if s.down == 4:
             choice = self._fourth_down(game, team)
             if choice is not None:
-                return OffenseCall(choice, tempo)
+                return OffenseCall(choice, tempo, self.fake_name(game, team, choice))
 
         p_pass = self.pass_rate(game, team)
         play = PlayType.PASS if self.rng.random() < p_pass else PlayType.RUN
         return OffenseCall(play, tempo, self.play_name(game, team, play))
+
+    def fake_name(self, game: Game, team: int, kick: PlayType) -> str:
+        """The simple coach never fakes a kick."""
+        return ""
 
     def pass_rate(self, game: Game, team: int) -> float:
         s = game.state

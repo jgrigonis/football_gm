@@ -24,6 +24,13 @@ class RuleSet:
     kickoff_from: int = 35
     kickoff_touchback: int = 35
     kickoff_out_of_bounds: int = 40
+    # Dynamic kickoff: a kick landing short of the landing zone, like one out
+    # of bounds, gives the receiving team the ball at its 40; a kick that
+    # lands in the zone and is downed in the end zone comes out to the 20.
+    kickoff_short: int = 40
+    kickoff_downed_touchback: int = 20
+    landing_zone: int = 20
+    setup_line: int = 40
     safety_kick_from: int = 20
     safety_kick_touchback: int = 20
     punt_touchback: int = 20

@@ -158,6 +158,7 @@ def test_a_full_game_of_pass_plays_runs_end_to_end():
     replayed = [e for e in plays if e.replay is not None]
     assert resolver.plays_run == len(replayed) > 80
     kinds = ("pass", "kneel", "spike", "two_point", "punt", "field_goal", "pat_kick")
+    kinds += ("kickoff", "onside_kick", "safety_kick")
     assert all(e.play_type in kinds for e in replayed)
     # No runs were called from scrimmage.
     assert not any(e.play_type == "run" for e in plays)

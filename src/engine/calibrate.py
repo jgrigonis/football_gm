@@ -46,6 +46,10 @@ TARGETS = [
     Target("Gross punt", 47.3, 1.5),
     Target("Net punt", 42.0, 1.5),
     Target("Punt return", 9.8, 2.0),
+    # Dynamic kickoff, 2025 rules (touchback to the 35): about three in four
+    # kickoffs returned; drives start around the 28. Approximate.
+    Target("Kickoff return rate", 0.745, 0.08, "{:.0%}"),
+    Target("Kickoff start", 28.5, 2.5),
 ]
 
 
@@ -60,11 +64,20 @@ def league_stats(
     third = [0, 0]
     kicks = {"field_goal": [0, 0], "pat_kick": [0, 0]}
     punts = []  # (gross, net, returned yards or None)
+    kickoffs = []  # (returned, where the next drive started or None)
     for g_seed in range(seed, seed + games):
         make = COACHES[coach]
         coaches = (make(g_seed * 3 + 1), make(g_seed * 3 + 2))
         game = Game(coaches, PlayEngineResolver(g_seed), seed=g_seed).play()
         teams += box_score(game.events, game.time_of_possession)
+        plays = [e for e in game.events if e.kind == EventKind.PLAY]
+        for k, e in enumerate(plays):
+            if e.play_type == "kickoff":
+                nxt = plays[k + 1] if k + 1 < len(plays) else None
+                start = None
+                if nxt is not None and nxt.down == 1 and not e.points:
+                    start = nxt.ball_on
+                kickoffs.append((e.outcome == "kick_return", start))
         for e in game.events:
             if e.kind != EventKind.PLAY:
                 continue
@@ -103,6 +116,8 @@ def league_stats(
         "Gross punt": _mean([p[0] for p in punts]),
         "Net punt": _mean([p[1] for p in punts]),
         "Punt return": _mean([p[2] for p in punts if p[2] is not None]),
+        "Kickoff return rate": _mean([k[0] for k in kickoffs]),
+        "Kickoff start": _mean([k[1] for k in kickoffs if k[1] is not None]),
     }
 
 
