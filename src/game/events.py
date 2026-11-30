@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 
 class EventKind(StrEnum):
@@ -39,9 +40,13 @@ class Event:
     penalty_accepted: bool = False
     # Score after the event.
     score: tuple[int, int] = (0, 0)
+    # The play engine's replay of this play, when it ran one.
+    replay: Any = field(default=None, compare=False, repr=False)
 
 
 def clock_text(seconds: float) -> str:
+    if 0 < seconds < 10:
+        return f"0:0{seconds:.1f}"
     whole = int(round(seconds))
     return f"{whole // 60}:{whole % 60:02d}"
 

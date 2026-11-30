@@ -4,8 +4,9 @@ Both engines speak this contract: the play engine and the fast engine each take
 the two calls and return a PlayResult, and the shared game layer applies it.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 
 class PlayType(StrEnum):
@@ -123,3 +124,5 @@ class PlayResult:
     kick_yards: int = 0
     return_spot: int | None = None
     penalty: Penalty | None = None
+    # The play engine's replay (positions per tick); None from other engines.
+    replay: Any = field(default=None, compare=False, repr=False)

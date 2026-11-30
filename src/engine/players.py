@@ -1,0 +1,150 @@
+"""Players as the play engine sees them: skills, a body, and derived physics."""
+
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+
+class Skill(StrEnum):
+    """The shared skill list from the design doc (1-100, floats underneath)."""
+
+    SPEED = "speed"
+    ACCELERATION = "acceleration"
+    AGILITY = "agility"
+    STRENGTH = "strength"
+    JUMPING = "jumping"
+    STAMINA = "stamina"
+    DURABILITY = "durability"
+    AWARENESS = "awareness"
+    DISCIPLINE = "discipline"
+    COMPOSURE = "composure"
+    ARM_STRENGTH = "arm_strength"
+    SHORT_ACCURACY = "short_accuracy"
+    DEEP_ACCURACY = "deep_accuracy"
+    RELEASE = "release"
+    VISION = "vision"
+    ELUSIVENESS = "elusiveness"
+    POWER_RUNNING = "power_running"
+    BALL_SECURITY = "ball_security"
+    HANDS = "hands"
+    ROUTE_RUNNING = "route_running"
+    CONTESTED_CATCH = "contested_catch"
+    PASS_BLOCKING = "pass_blocking"
+    RUN_BLOCKING = "run_blocking"
+    PASS_RUSH = "pass_rush"
+    BLOCK_SHEDDING = "block_shedding"
+    TACKLING = "tackling"
+    MAN_COVERAGE = "man_coverage"
+    ZONE_COVERAGE = "zone_coverage"
+    BALL_SKILLS = "ball_skills"
+    KICK_POWER = "kick_power"
+    KICK_ACCURACY = "kick_accuracy"
+    PUNT_POWER = "punt_power"
+    PUNT_ACCURACY = "punt_accuracy"
+    SNAPPING = "snapping"
+
+
+# Typical bodies (height in inches, weight in pounds) by position.
+BODIES = {
+    "QB": (75, 225),
+    "RB": (70, 215),
+    "WR": (73, 200),
+    "TE": (77, 250),
+    "OL": (77, 315),
+    "DL": (76, 295),
+    "LB": (74, 240),
+    "CB": (71, 195),
+    "S": (72, 205),
+}
+
+
+@dataclass
+class Player:
+    position: str
+    number: int
+    height: float
+    weight: float
+    skills: dict[Skill, float] = field(default_factory=dict)
+    name: str = ""
+
+    def skill(self, s: Skill) -> float:
+        return self.skills.get(s, 50.0)
+
+    # Physics derived from skills and body. Heavier players reach top speed
+    # more slowly and top out lower, at the same Speed rating.
+    @property
+    def mass_factor(self) -> float:
+        return (210.0 / self.weight) ** 0.5
+
+    @property
+    def top_speed(self) -> float:
+        """Yards per second."""
+        return (6.0 + 0.04 * self.skill(Skill.SPEED)) * self.mass_factor
+
+    @property
+    def acceleration(self) -> float:
+        """Yards per second squared."""
+        return (4.0 + 0.06 * self.skill(Skill.ACCELERATION)) * self.mass_factor
+
+    @property
+    def reaction_delay(self) -> float:
+        """Seconds behind the true field state: ~0.15 elite, ~0.45 poor."""
+        return 0.48 - 0.0033 * self.skill(Skill.AWARENESS)
+
+    @property
+    def reach(self) -> float:
+        """Catch radius in yards, from height."""
+        return 1.25 + (self.height - 72) / 36 * 0.3
+
+
+def identical_player(position: str, number: int, rating: float = 60.0) -> Player:
+    """A player with every skill equal: the first build's stand-in."""
+    height, weight = BODIES[position]
+    return Player(
+        position=position,
+        number=number,
+        height=height,
+        weight=weight,
+        skills={s: rating for s in Skill},
+    )
+
+
+@dataclass
+class Lineup:
+    """The 11 on the field, by slot name from the play's formation."""
+
+    players: dict[str, Player]
+
+
+OFFENSE_SLOTS = {
+    # slot: (position, jersey)
+    "QB": ("QB", 12),
+    "RB": ("RB", 28),
+    "X": ("WR", 11),
+    "Z": ("WR", 13),
+    "H": ("WR", 81),
+    "Y": ("TE", 87),
+    "LT": ("OL", 71),
+    "LG": ("OL", 66),
+    "C": ("OL", 60),
+    "RG": ("OL", 64),
+    "RT": ("OL", 76),
+}
+DEFENSE_SLOTS = {
+    "DE_L": ("DL", 91),
+    "DT_L": ("DL", 95),
+    "DT_R": ("DL", 97),
+    "DE_R": ("DL", 99),
+    "LB_L": ("LB", 54),
+    "LB_R": ("LB", 52),
+    "CB_L": ("CB", 24),
+    "CB_R": ("CB", 21),
+    "NB": ("CB", 23),
+    "SS": ("S", 31),
+    "FS": ("S", 32),
+}
+
+
+def identical_lineup(slots: dict[str, tuple[str, int]], rating=60.0) -> Lineup:
+    return Lineup(
+        {slot: identical_player(pos, num, rating) for slot, (pos, num) in slots.items()}
+    )
