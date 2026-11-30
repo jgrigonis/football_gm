@@ -1,0 +1,297 @@
+"""Rosters, the depth chart, and the packages it puts on the field.
+
+A club dresses a 53-man roster. The depth chart orders the players at each
+role, and every unit the play engine runs is filled from it: the offense by
+formation (the receivers a formation shows come off the WR list in order, so
+three-wide brings on the WR3), the defense by front (nickel brings on the
+CB3, dime the CB4), and each special teams unit from its own spots on the
+chart (long snapper, holder, returners, and the backups who cover kicks).
+
+The engine reads units as slot -> Player. Slot names are the engine's own:
+on the punt team "C" is the long snapper and the returner stands in "FS".
+
+Roster rules (actives, practice squad, moves) are front-office territory and
+come later. Until ratings arrive every player is rated 60.
+"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from src.engine.defense import FRONTS
+from src.engine.players import (
+    BODIES,
+    DEFENSE_SLOTS,
+    OFFENSE_SLOTS,
+    Lineup,
+    Player,
+    identical_player,
+)
+
+# A stand-in roster: (body position, depth chart role, how many).
+ROSTER_MAKEUP = (
+    ("QB", "QB", 2),
+    ("RB", "RB", 3),
+    ("FB", "FB", 1),
+    ("WR", "WR", 6),
+    ("TE", "TE", 3),
+    ("OL", "OL", 9),
+    ("DL", "DE", 4),
+    ("DL", "DT", 5),
+    ("LB", "LB", 7),
+    ("CB", "CB", 6),
+    ("S", "S", 4),
+    ("K", "K", 1),
+    ("P", "P", 1),
+    ("LS", "LS", 1),
+)
+ROSTER_SIZE = sum(n for _, _, n in ROSTER_MAKEUP)  # 53
+
+# Jersey numbers by role, tried in order.
+NUMBERS = {
+    "QB": range(1, 20),
+    "K": range(1, 20),
+    "P": range(1, 20),
+    "WR": [*range(10, 20), *range(80, 90)],
+    "RB": range(20, 50),
+    "FB": range(30, 50),
+    "CB": range(20, 50),
+    "S": range(20, 50),
+    "TE": [*range(80, 90), *range(40, 50)],
+    "OL": range(60, 80),
+    "LS": [*range(40, 50), *range(60, 70)],
+    "DE": range(90, 100),
+    "DT": [*range(90, 100), *range(70, 80)],
+    "LB": [*range(50, 60), *range(40, 50)],
+}
+
+FIRST_NAMES = (
+    "Aaron Andre Ben Brandon Caleb Calvin Chris Cole Darius Derek Devin Dion "
+    "Drew Eli Evan Grant Isaiah Jalen Jamal Jordan Josh Justin Kevin Kyle "
+    "Lamar Logan Marcus Mason Miles Nate Omar Owen Reggie Ryan Sam Terrell "
+    "Trey Tyler Victor Wes Xavier Zach"
+).split()
+LAST_NAMES = (
+    "Adams Allen Baker Banks Bell Brooks Bryant Carter Coleman Cooper Davis "
+    "Dixon Edwards Ellis Fields Ford Foster Gaines Graham Grant Greene Hall "
+    "Harris Hayes Hill Holmes Howard Hughes Jackson James Jenkins Johnson "
+    "Jones Kelly King Lewis Long Marshall Martin Mitchell Moore Morgan Murray "
+    "Nelson Owens Parker Patton Perry Porter Price Reed Rivers Robinson Ross "
+    "Russell Sanders Scott Simmons Spencer Stewart Sullivan Taylor Thomas "
+    "Turner Walker Ward Warren Washington Watson Webb Wells White Williams "
+    "Wilson Wright Young"
+).split()
+
+
+@dataclass
+class Roster:
+    abbrev: str
+    players: list[Player]
+    chart: DepthChart = field(init=False, repr=False)
+
+    def by_id(self, pid: int) -> Player:
+        return self._ids[pid]
+
+    def __post_init__(self):
+        self._ids = {p.id: p for p in self.players}
+
+
+def stand_in_roster(team: int, abbrev: str = "", seed: int = 0) -> Roster:
+    """53 players, all rated 60, with names and numbers, and a depth chart
+    in roster order. Player ids are ``team * 1000 + k``, so the two clubs
+    in a game never share one."""
+    rng = np.random.default_rng([seed, team, 53])
+    taken: set[int] = set()
+    names: set[str] = set()
+    players = []
+    roles: dict[str, list[int]] = {}
+    for body, role, count in ROSTER_MAKEUP:
+        for _ in range(count):
+            number = next(n for n in NUMBERS[role] if n not in taken)
+            taken.add(number)
+            while True:
+                name = f"{rng.choice(FIRST_NAMES)} {rng.choice(LAST_NAMES)}"
+                if name not in names:
+                    names.add(name)
+                    break
+            p = identical_player(body, number)
+            p.name = name
+            p.id = team * 1000 + len(players) + 1
+            players.append(p)
+            roles.setdefault(role, []).append(p.id)
+    roster = Roster(abbrev, players)
+    roster.chart = DepthChart(roster, roles)
+    return roster
+
+
+# Which list each scrimmage slot draws from, in the order the slots claim
+# players: a slot on the field takes the next man on its list before any
+# slot that isn't.
+OFFENSE_FILL = (
+    ("QB", ("QB",)),
+    ("RB", ("RB",)),
+    ("FB", ("FB",)),
+    ("WR", ("X", "Z", "H", "W")),
+    ("TE", ("Y", "Y2")),
+    ("K", ("K",)),
+    ("P", ("P",)),
+)
+OL_SLOTS = ("LT", "LG", "C", "RG", "RT")  # the OL list's first five, in order
+DEFENSE_FILL = (
+    ("DE", ("DE_L", "DE_R", "DL_X")),
+    ("DT", ("DT_L", "DT_R", "NT")),
+    ("LB", ("MLB", "LB_L", "LB_R", "OLB_L", "OLB_R")),
+    ("CB", ("CB_L", "CB_R", "NB", "DB")),
+    ("S", ("SS", "FS")),
+)
+
+# Special teams units: engine slot -> (depth chart list, index on it).
+FIELD_GOAL = {
+    "C": ("LS", 0),
+    "LT": ("OL", 0),
+    "LG": ("OL", 1),
+    "RG": ("OL", 3),
+    "RT": ("OL", 4),
+    "Y": ("TE", 0),
+    "Y2": ("TE", 1),
+    "H": ("TE", 2),  # the wings
+    "W": ("OL", 5),
+    "P": ("HOLD", 0),  # the holder
+    "K": ("K", 0),
+}
+FIELD_GOAL_BLOCK = {
+    "DE_L": ("DE", 0),
+    "DE_R": ("DE", 1),
+    "DT_L": ("DT", 0),
+    "DT_R": ("DT", 1),
+    "NT": ("DT", 2),
+    "DL_X": ("DE", 2),
+    "OLB_L": ("LB", 0),
+    "OLB_R": ("LB", 1),
+    "LB_R": ("LB", 2),
+    "MLB": ("LB", 3),
+    "FS": ("S", 0),
+}
+PUNT = {
+    "C": ("LS", 0),
+    "LT": ("OL", 5),
+    "LG": ("OL", 6),
+    "RG": ("OL", 7),
+    "RT": ("OL", 8),
+    "Y": ("TE", 1),
+    "Y2": ("TE", 2),
+    "FB": ("FB", 0),  # personal protector
+    "X": ("GUN", 0),  # gunners
+    "Z": ("GUN", 1),
+    "P": ("P", 0),
+}
+PUNT_RETURN = {
+    "OLB_L": ("LB", 2),
+    "OLB_R": ("LB", 3),
+    "DE_L": ("DE", 2),
+    "DT_L": ("DT", 2),
+    "DT_R": ("DT", 3),
+    "DE_R": ("DE", 3),
+    "CB_L": ("CB", 2),  # vices on the gunners
+    "NB": ("CB", 3),
+    "CB_R": ("CB", 4),
+    "DB": ("CB", 5),
+    "FS": ("PR", 0),
+}
+KICKOFF = {
+    "K": ("K", 0),
+    "P": ("P", 0),  # kicks a safety kick
+    "OLB_L": ("LB", 2),
+    "LB_L": ("LB", 3),
+    "MLB": ("LB", 4),
+    "LB_R": ("LB", 5),
+    "OLB_R": ("LB", 6),
+    "CB_L": ("CB", 3),
+    "NB": ("CB", 4),
+    "CB_R": ("CB", 5),
+    "SS": ("S", 2),
+    "FS": ("S", 3),
+}
+KICK_RETURN = {
+    "X": ("WR", 4),
+    "W": ("WR", 5),
+    "Z": ("GUN", 1),
+    "DE_L": ("LB", 4),
+    "DT_L": ("LB", 5),
+    "DE_R": ("LB", 6),
+    "Y": ("TE", 1),
+    "Y2": ("TE", 2),
+    "FB": ("FB", 0),
+    "RB": ("KR", 0),
+    "H": ("KR", 1),
+}
+UNITS = {
+    "field_goal": FIELD_GOAL,
+    "field_goal_block": FIELD_GOAL_BLOCK,
+    "punt": PUNT,
+    "punt_return": PUNT_RETURN,
+    "kickoff": KICKOFF,
+    "kick_return": KICK_RETURN,
+}
+
+
+@dataclass
+class DepthChart:
+    """Role -> player ids, best first. Scrimmage roles are the position
+    lists (QB, RB, FB, WR, TE, OL, DE, DT, LB, CB, S, K, P, LS); special
+    roles name the holder (HOLD), gunners (GUN) and returners (KR, PR)."""
+
+    roster: Roster
+    roles: dict[str, list[int]]
+
+    def __post_init__(self):
+        r = self.roles
+        r.setdefault("HOLD", r["P"][:1])
+        r.setdefault("GUN", [r["WR"][4], r["CB"][2]])
+        r.setdefault("KR", [r["RB"][1], r["WR"][3]])
+        r.setdefault("PR", [r["WR"][3]])
+
+    def player(self, role: str, k: int) -> Player:
+        ids = self.roles[role]
+        return self.roster.by_id(ids[min(k, len(ids) - 1)])
+
+    # ---------------------------------------------------------- scrimmage
+
+    def offense(self, on_field: Iterable[str] = ()) -> Lineup:
+        """Every offense slot, with the slots in ``on_field`` (a formation's)
+        claiming the top of each list."""
+        players = self._fill(OFFENSE_FILL, set(on_field))
+        for slot, k in zip(OL_SLOTS, range(5)):
+            players[slot] = self.player("OL", k)
+        return Lineup(players)
+
+    def defense(self, front: str = "4-3") -> Lineup:
+        return Lineup(self._fill(DEFENSE_FILL, set(FRONTS[front].slots)))
+
+    def _fill(self, fill, on: set[str]) -> dict[str, Player]:
+        players = {}
+        for role, slots in fill:
+            order = [s for s in slots if s in on] + [s for s in slots if s not in on]
+            for k, slot in enumerate(order):
+                players[slot] = self.player(role, k)
+        return players
+
+    # ------------------------------------------------------ special teams
+
+    def unit(self, name: str) -> Lineup:
+        """A special teams unit, filled over the base lineups so any slot
+        the engine asks for has someone in it."""
+        players = {**self.offense().players, **self.defense().players}
+        for slot, (role, k) in UNITS[name].items():
+            players[slot] = self.player(role, k)
+        return Lineup(players)
+
+
+def check_slots() -> None:
+    """Every slot the engine uses has a fill rule (run by the tests)."""
+    offense = {s for _, slots in OFFENSE_FILL for s in slots} | set(OL_SLOTS)
+    defense = {s for _, slots in DEFENSE_FILL for s in slots}
+    assert offense == set(OFFENSE_SLOTS), offense ^ set(OFFENSE_SLOTS)
+    assert defense == set(DEFENSE_SLOTS), defense ^ set(DEFENSE_SLOTS)
+    assert set(BODIES) >= {b for b, _, _ in ROSTER_MAKEUP}

@@ -11,14 +11,8 @@ from src.engine.conditions import CALM, PlayConditions
 from src.engine.engine import PassPlaySim
 from src.engine.rungame import RunPlaySim
 from src.engine.kicking import FieldGoalSim, PuntSim
-from src.engine.kickoff import KickoffSim, free_kick_lineup
-from src.engine.situational import ClockPlaySim
-from src.engine.players import (
-    DEFENSE_SLOTS,
-    OFFENSE_SLOTS,
-    Lineup,
-    identical_lineup,
-)
+from src.engine.kickoff import KickoffSim
+from src.engine.situational import KNEEL, SPIKE, ClockPlaySim
 from src.engine.defense import DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME
 from src.engine.plays import (
     BASE_PASS_PLAYS,
@@ -36,6 +30,7 @@ from src.game.calls import (
     PlayResult,
     PlayType,
 )
+from src.game.roster import Roster, stand_in_roster
 from src.game.state import Phase
 from src.game.stub import StubResolver
 
@@ -44,19 +39,15 @@ class PlayEngineResolver:
     def __init__(
         self,
         seed: int = 0,
-        offense: tuple[Lineup, Lineup] | None = None,
-        defense: tuple[Lineup, Lineup] | None = None,
+        rosters: tuple[Roster, Roster] | None = None,
     ):
         seeds = np.random.SeedSequence(seed).spawn(2)
         self.rng = np.random.default_rng(seeds[0])
         self.stub = StubResolver(int(seeds[1].generate_state(1)[0]), penalty_rate=0.0)
-        self.offense = offense or (
-            identical_lineup(OFFENSE_SLOTS),
-            identical_lineup(OFFENSE_SLOTS),
-        )
-        self.defense = defense or (
-            identical_lineup(DEFENSE_SLOTS),
-            identical_lineup(DEFENSE_SLOTS),
+        # Each club's depth chart fills every unit it sends out.
+        self.rosters = rosters or (
+            stand_in_roster(0, seed=seed),
+            stand_in_roster(1, seed=seed),
         )
         self.plays_run = 0
 
@@ -76,23 +67,23 @@ class PlayEngineResolver:
         two_point = s.phase == Phase.TRY and kind == PlayType.TWO_POINT
         if not (scrimmage or two_point):
             return self.stub.resolve(game, offense, defense)
-        call = (
-            DEFENSE_CALLS_BY_NAME.get(defense.play_name)
-            or DEFENSE_CALLS[self.rng.integers(len(DEFENSE_CALLS))]
-        )
+        call = self._defense_call(defense, getattr(game, "locked_front", ""))
         ball_on = game.try_spot(kind) if two_point else s.ball_on
+        clock_play = {PlayType.KNEEL: KNEEL, PlayType.SPIKE: SPIKE}.get(kind)
+        play = clock_play or self._play(offense.play_name, kind, s, two_point)
+        # The depth charts put the formation's personnel and the front's
+        # package on the field.
         args = (
             call,
-            self.offense[s.possession],
-            self.defense[s.defense],
+            self.rosters[s.possession].chart.offense(play.form.spots),
+            self.rosters[s.defense].chart.defense(call.front),
             ball_on,
             self.rng,
         )
         mirror = bool(self.rng.integers(2))
-        if kind in (PlayType.KNEEL, PlayType.SPIKE):
+        if clock_play:
             sim = ClockPlaySim(kind.value, *args, mirror=mirror)
         else:
-            play = self._play(offense.play_name, kind, s, two_point)
             sim_class = RunPlaySim if isinstance(play, RunPlay) else PassPlaySim
             sim = sim_class(play, *args, mirror=mirror)
         sim.conditions = conditions
@@ -103,19 +94,36 @@ class PlayEngineResolver:
             return _try_result(result, 100 - ball_on)
         return result
 
+    def _defense_call(self, defense: DefenseCall, locked: str):
+        """The defense's call, or a random one when it names none. A defense
+        locked in its package (the offense went no-huddle without subbing)
+        plays the same coverage from the front it has on the field."""
+        named = DEFENSE_CALLS_BY_NAME.get(defense.play_name)
+        if named and (not locked or named.front == locked):
+            return named
+        pool = [c for c in DEFENSE_CALLS if not locked or c.front == locked]
+        if named:
+            pool = [c for c in pool if c.coverage == named.coverage] or pool
+        return pool[self.rng.integers(len(pool))]
+
     def _kick(self, game, kind: PlayType, name: str = ""):
         s = game.state
         mirror = bool(self.rng.integers(2))
-        kicking = self.offense[s.possession]
-        receiving = self.defense[s.defense]
+        kicking = self.rosters[s.possession].chart
+        receiving = self.rosters[s.defense].chart
         if s.phase == Phase.SCRIMMAGE and kind == PlayType.PUNT:
             return PuntSim(
-                kicking, receiving, s.ball_on, self.rng, mirror, fake=name == FAKE_PUNT
+                kicking.unit("punt"),
+                receiving.unit("punt_return"),
+                s.ball_on,
+                self.rng,
+                mirror,
+                fake=name == FAKE_PUNT,
             )
         if s.phase == Phase.SCRIMMAGE and kind == PlayType.FIELD_GOAL:
             return FieldGoalSim(
-                kicking,
-                receiving,
+                kicking.unit("field_goal"),
+                receiving.unit("field_goal_block"),
                 s.ball_on,
                 self.rng,
                 mirror,
@@ -124,8 +132,8 @@ class PlayEngineResolver:
             )
         if s.phase == Phase.TRY and kind == PlayType.PAT_KICK:
             return FieldGoalSim(
-                kicking,
-                receiving,
+                kicking.unit("field_goal"),
+                receiving.unit("field_goal_block"),
                 game.try_spot(kind),
                 self.rng,
                 mirror,
@@ -138,10 +146,9 @@ class PlayEngineResolver:
             PlayType.SAFETY_KICK: "safety",
         }.get(kind)
         if s.phase in (Phase.KICKOFF, Phase.SAFETY_KICK) and free:
-            t = s.possession
             return KickoffSim(
-                free_kick_lineup(self.offense[t], self.defense[t]),
-                free_kick_lineup(self.offense[1 - t], self.defense[1 - t]),
+                kicking.unit("kickoff"),
+                receiving.unit("kick_return"),
                 s.ball_on,
                 self.rng,
                 mirror,

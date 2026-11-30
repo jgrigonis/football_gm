@@ -27,7 +27,7 @@ from src.engine.adjust import RouteReads
 from src.engine.concepts import Concepts
 from src.engine.mistakes import Mistakes
 from src.engine.plays import ROUTES, SIT_ROUTES, STALK, PassPlay
-from src.engine.replay import Body, Frame, Replay
+from src.engine.replay import Body, Frame, Replay, player_rows
 from src.game.calls import Outcome, PlayResult
 
 DT = 0.05
@@ -174,17 +174,9 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
             ball_on=ball_on,
             play=play.name,
             coverage=call.name,
-            players=[
-                {
-                    "slot": self.slots[i],
-                    "team": self.team[i],
-                    "position": p[i].position,
-                    "number": p[i].number,
-                    "height": p[i].height,
-                    "weight": p[i].weight,
-                }
-                for i in range(self.n)
-            ],
+            players=player_rows(self.slots, self.team, p),
+            personnel=play.form.personnel,
+            front=call.front,
         )
         self._record()
 

@@ -61,6 +61,7 @@ def game_dict(sg: SimmedGame) -> dict:
                 "play_time": e.play_time,
                 "first_down": e.first_down,
                 "turnover": e.turnover,
+                "blocked": e.blocked,
                 "text": e.text,
                 "score_before": list(score),
                 "score_after": list(e.score),

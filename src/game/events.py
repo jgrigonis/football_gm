@@ -45,6 +45,10 @@ class Event:
     penalty_team: int | None = None
     penalty_yards: int = 0
     penalty_accepted: bool = False
+    # Snaps from scrimmage in the play engine: the offense's personnel
+    # (RBs then TEs) and the defense's front.
+    personnel: str = ""
+    front: str = ""
     # Score after the event.
     score: tuple[int, int] = (0, 0)
     # The play engine's replay of this play, when it ran one.

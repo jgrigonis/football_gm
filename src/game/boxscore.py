@@ -119,3 +119,38 @@ def format_box_score(teams: tuple[TeamStats, ...], abbrevs: tuple[str, str]) -> 
     for label, fn in rows:
         lines.append(f"{label:<14}{fn(a)!s:>12}{fn(b)!s:>12}")
     return "\n".join(lines)
+
+
+def snap_counts(events: list[Event]) -> dict[int, dict[str, int]]:
+    """Snaps each rostered player was on the field for, by phase: offense,
+    defense and special teams (kicks and returns). Read from the replays,
+    so only plays the engine ran count; penalties don't take a snap away."""
+    counts: dict[int, dict[str, int]] = {}
+    for e in events:
+        if e.kind != EventKind.PLAY or e.replay is None:
+            continue
+        scrimmage = bool(e.replay.front)
+        for p in e.replay.players:
+            if not p.get("id"):
+                continue
+            phase = (
+                ("offense" if p["team"] == 0 else "defense") if scrimmage else "special"
+            )
+            mine = counts.setdefault(
+                p["id"], {"offense": 0, "defense": 0, "special": 0}
+            )
+            mine[phase] += 1
+    return counts
+
+
+def package_counts(events: list[Event]) -> tuple[dict[str, int], ...]:
+    """Snaps by package for each team: its offensive personnel groupings
+    and its defensive fronts, e.g. {"11": 41, "Nickel": 38, ...}."""
+    teams: tuple[dict[str, int], ...] = ({}, {})
+    for e in events:
+        if e.kind != EventKind.PLAY or not e.front:
+            continue
+        o, d = teams[e.team], teams[1 - e.team]
+        o[e.personnel] = o.get(e.personnel, 0) + 1
+        d[e.front] = d.get(e.front, 0) + 1
+    return teams
