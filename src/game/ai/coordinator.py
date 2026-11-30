@@ -15,15 +15,18 @@ calls are sensible but never fully predictable (design doc, AI coordinator):
    player is identical until the ratings milestone, so it is flat for now.
 
 The coach's Play calling sharpens the draw toward the best-weighted plays.
-Game management (4th downs, clock, timeouts) still comes from the
-SimpleCoach base until stage 4 replaces it.
+Defense (``defense.py``) and game management from win probability
+(``management.py``) come in as mixins ahead of the SimpleCoach base.
 """
 
+import dataclasses
 import math
 from dataclasses import dataclass, field
 
 from src.engine.plays import BASE_PASS_PLAYS, RUN_PLAYS, PassPlay, RunPlay
-from src.game.calls import PlayType, Tempo
+from src.game.ai.defense import DefensiveCalls, success
+from src.game.ai.management import GameManagement
+from src.game.calls import OffenseCall, PlayType, Tempo
 from src.game.events import EventKind
 from src.game.game import Game
 from src.game.simple_coach import SimpleCoach
@@ -121,14 +124,7 @@ def situation_fit(play: Play, s: Situation) -> float:
     return w
 
 
-def success(down: int, distance: int, yards: int) -> bool:
-    """The usual success-rate yardsticks: 40% of the distance on 1st down,
-    60% on 2nd, all of it on 3rd and 4th."""
-    need = {1: 0.4, 2: 0.6}.get(down, 1.0) * distance
-    return yards >= need
-
-
-class Coordinator(SimpleCoach):
+class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
     def __init__(
         self,
         seed: int = 0,
@@ -148,6 +144,8 @@ class Coordinator(SimpleCoach):
         self.results: dict[str, list[bool]] = {}  # play -> successes
         self._pending: tuple[str, int] | None = None  # (play, team)
         self._seen = 0  # game events already read
+        self.by_name = {p.name: p for p in (*self.runs, *self.passes)}
+        self._setup_defense()
 
     # ------------------------------------------------------------ learning
 
@@ -155,12 +153,15 @@ class Coordinator(SimpleCoach):
         """Read the plays since our last call and score our own."""
         events = game.events
         for e in events[self._seen :]:
-            if e.kind != EventKind.PLAY or self._pending is None:
+            if e.kind != EventKind.PLAY or e.play_type not in ("run", "pass"):
                 continue
-            name, us = self._pending
-            if e.team == us and e.play_type in ("run", "pass"):
+            if e.down == 0:
+                continue  # a two-point try
+            if e.team != team:
+                self._observe_offense(e)
+            elif self._pending is not None:
                 ok = success(e.down, e.distance, e.yards) and not e.turnover
-                self.results.setdefault(name, []).append(ok)
+                self.results.setdefault(self._pending[0], []).append(ok)
                 self._pending = None
         self._seen = len(events)
 
@@ -203,6 +204,8 @@ class Coordinator(SimpleCoach):
         )
 
     def pass_rate(self, game: Game, team: int) -> float:
+        if self.hail_mary_snap(game.state, team):
+            return 1.0
         base = super().pass_rate(game, team)
         shift = (self.plan.pass_rate - 0.52) + self.personality.pass_lean
         return min(0.95, max(0.05, base + shift))
@@ -220,16 +223,29 @@ class Coordinator(SimpleCoach):
             out[p.name] = w
         return out
 
-    def play_name(self, game: Game, team: int, play: PlayType) -> str:
-        self.observe(game, team)
-        s = game.state
-        if (
-            play == PlayType.PASS
-            and s.quarter in (2, 4)
+    def offense_call(self, game: Game, team: int) -> OffenseCall:
+        call = super().offense_call(game, team)
+        play = self.by_name.get(call.play_name)
+        if play is None and call.play_name == "Hail Mary":
+            return dataclasses.replace(call, personnel="10")
+        if play is not None:
+            return dataclasses.replace(call, personnel=play.form.personnel)
+        return call
+
+    @staticmethod
+    def hail_mary_snap(s: GameState, team: int) -> bool:
+        """The last snap of the half, too far to kick, close enough to heave."""
+        return (
+            s.quarter in (2, 4)
             and s.clock <= 6
             and 45 <= s.yards_to_goal <= 75
             and (s.quarter == 2 or s.lead(team) < 0)
-        ):
+        )
+
+    def play_name(self, game: Game, team: int, play: PlayType) -> str:
+        self.observe(game, team)
+        s = game.state
+        if play == PlayType.PASS and self.hail_mary_snap(s, team):
             name = "Hail Mary"
         else:
             weights = self.weights(game, team, play)

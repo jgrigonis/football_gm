@@ -1,0 +1,175 @@
+"""The AI coordinator's defensive calls.
+
+Defense works the same way as offense (design doc): predict run or pass from
+the situation, the offense's personnel and its tendencies so far; pick a
+front to match the personnel (nickel against three receivers); then draw a
+coverage and pressure by weight, leaning away from calls the offense has
+been beating and toward the game plan's blitz rate.
+"""
+
+import math
+
+from src.engine.defense import COVERAGES, DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME
+from src.game.calls import DefenseCall
+from src.game.state import GameState
+
+# Personnel (RBs then TEs) shifts the odds of a pass: three or more wide
+# receivers lean pass, two backs or two tight ends lean run.
+PERSONNEL_PASS_ODDS = {"10": 2.2, "11": 1.3, "12": 0.75, "21": 0.6, "22": 0.35}
+
+
+def down_bucket(down: int, distance: int) -> str:
+    if down == 1:
+        return "1st"
+    if distance <= 3:
+        return "short"
+    if distance >= 8:
+        return "long"
+    return "medium"
+
+
+def _odds(p: float) -> float:
+    p = min(0.99, max(0.01, p))
+    return p / (1 - p)
+
+
+def _prob(odds: float) -> float:
+    return odds / (1 + odds)
+
+
+class DefensiveCalls:
+    """Mixin for the Coordinator: needs ``plan``, ``personality``, ``rng``,
+    ``observe`` and SimpleCoach's situation helpers."""
+
+    def _setup_defense(self) -> None:
+        self.def_calls: list[str] = []
+        self.def_results: dict[str, list[bool]] = {}  # call -> offense succeeded
+        self.tendencies: dict[str, list[bool]] = {}  # down bucket -> was a pass
+        self._def_pending: str | None = None
+
+    def _observe_offense(self, e) -> None:
+        """An opponent snap: note what they called and how our call did."""
+        bucket = down_bucket(e.down, e.distance)
+        self.tendencies.setdefault(bucket, []).append(e.play_type == "pass")
+        if self._def_pending is not None:
+            gained = _offense_success(e)
+            self.def_results.setdefault(self._def_pending, []).append(gained)
+            self._def_pending = None
+
+    # ------------------------------------------------------------ predict
+
+    def predict_pass(self, game, team: int, personnel: str) -> float:
+        """Chance the offense throws: the situation, their personnel, and
+        what they've done on this kind of down so far this game."""
+        offense = 1 - team
+        p = self.situation_pass_rate(game, offense)
+        odds = _odds(p) * PERSONNEL_PASS_ODDS.get(personnel, 1.0)
+        s = game.state
+        seen = self.tendencies.get(down_bucket(s.down, s.distance), [])
+        if seen:
+            n = len(seen)
+            rate = (sum(seen) + 2 * p) / (n + 2)  # shrink toward the norm
+            adapt = self.personality.adaptability / 100
+            odds *= (_odds(rate) / _odds(p)) ** adapt
+        return _prob(odds)
+
+    def situation_pass_rate(self, game, offense: int) -> float:
+        """How often a typical offense throws here (the SimpleCoach rule)."""
+        s = game.state
+        lead = s.lead(offense)
+        if self.hurrying(s, offense) or (self.late(s, 300) and lead < 0):
+            return 0.85
+        if self.late(s, 300) and lead > 0:
+            return 0.3
+        if s.down >= 3 and s.distance >= 5:
+            return 0.85
+        if s.down >= 3 and s.distance <= 2:
+            return 0.35
+        return 0.52
+
+    # -------------------------------------------------------------- fronts
+
+    def fronts_for(self, s: GameState, personnel: str, p_pass: float) -> list[str]:
+        if s.yards_to_goal <= 2 or (s.distance <= 1 and personnel in ("21", "22")):
+            return ["Goal Line"]
+        if personnel == "10" or (p_pass > 0.8 and s.distance >= 8):
+            return ["Dime", "Nickel"]
+        if personnel in ("11", ""):
+            return ["Nickel"]
+        return ["4-3", "3-4"]  # base personnel: two backs or two tight ends
+
+    # --------------------------------------------------------------- calls
+
+    def defense_weights(self, game, team: int, personnel: str) -> dict[str, float]:
+        s = game.state
+        p_pass = self.predict_pass(game, team, personnel)
+        fronts = self.fronts_for(s, personnel, p_pass)
+        prevent = (
+            self.late(s, 60) or (s.quarter == 2 and s.clock <= 30)
+        ) and s.yards_to_goal >= 35
+        adapt = self.personality.adaptability / 100
+        out = {}
+        for call in DEFENSE_CALLS:
+            if call.front not in fronts:
+                continue
+            w = 1.0
+            cov = COVERAGES[call.coverage]
+            blitz = call.pressure != "4-man rush"
+            single_high = call.coverage in ("Cover 0", "Cover 1", "Cover 3")
+            # Against the run, an eighth man in the box; against the pass,
+            # two deep and more coverage.
+            w *= (1 - p_pass) * (1.6 if single_high else 0.7) + p_pass * (
+                0.8 if single_high else 1.3
+            )
+            rate = self.plan.blitz_rate
+            if blitz:
+                w *= rate * (1.4 if 2 <= s.down <= 3 and 4 <= s.distance <= 7 else 1.0)
+            else:
+                w *= 1 - rate
+            if prevent:
+                w *= 2.5 if cov.two_high and not blitz else 0.2
+            if call.coverage == "Cover 0" and not prevent:
+                w *= 0.5  # all-out pressure is a change-up
+            # Counter what the offense keeps beating us with.
+            mine = self.def_results.get(call.name, [])
+            family = [
+                ok
+                for other, results in self.def_results.items()
+                if DEFENSE_CALLS_BY_NAME[other].coverage == call.coverage
+                for ok in results
+            ]
+            for beaten, scale in ((mine, 2.0), (family, 1.2)):
+                n = len(beaten)
+                if n:
+                    w *= math.exp(
+                        -scale * adapt * (sum(beaten) / n - 0.45) * n / (n + 3)
+                    )
+            w *= 0.7 ** self.def_calls[-6:].count(call.name)
+            out[call.name] = w
+        return out
+
+    def defense_call(self, game, team: int) -> DefenseCall:
+        self.observe(game, team)
+        personnel = getattr(game, "offense_personnel", "")
+        weights = self.defense_weights(game, team, personnel)
+        if not weights:
+            return DefenseCall()
+        sharp = 0.6 + self.personality.play_calling / 100 * 0.8
+        names = list(weights)
+        w = [weights[n] ** sharp for n in names]
+        total = sum(w)
+        name = names[self.rng.choice(len(names), p=[x / total for x in w])]
+        self.def_calls.append(name)
+        self._def_pending = name
+        return DefenseCall(play_name=name)
+
+
+def success(down: int, distance: int, yards: int) -> bool:
+    """The usual success-rate yardsticks: 40% of the distance on 1st down,
+    60% on 2nd, all of it on 3rd and 4th."""
+    need = {1: 0.4, 2: 0.6}.get(down, 1.0) * distance
+    return yards >= need
+
+
+def _offense_success(e) -> bool:
+    return success(e.down, e.distance, e.yards) and not e.turnover

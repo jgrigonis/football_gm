@@ -126,6 +126,7 @@ class Game:
         self.abbrevs = abbrevs
         self.rng = np.random.default_rng(seed)
         self.events: list[Event] = []
+        self.offense_personnel = ""  # what the defense sees before it calls
         self.time_of_possession = [0.0, 0.0]
         self.state = GameState(
             clock=float(rules.quarter_seconds),
@@ -172,6 +173,7 @@ class Game:
                 self.check_invariants()
                 return
 
+        self.offense_personnel = offense.personnel
         defense = self.coaches[s.defense].defense_call(self, s.defense)
         result = self.resolver.resolve(self, offense, defense)
         self.apply(offense, result, runoff)

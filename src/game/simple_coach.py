@@ -66,9 +66,7 @@ class SimpleCoach:
         if s.phase == Phase.SAFETY_KICK:
             return OffenseCall(PlayType.SAFETY_KICK)
         if s.phase == Phase.TRY:
-            if game.rules.two_point_try and (
-                (s.quarter == 4 or s.in_overtime) and s.lead(team) in TWO_POINT_LEADS
-            ):
+            if self.go_for_two(game, team):
                 return OffenseCall(PlayType.TWO_POINT)
             return OffenseCall(PlayType.PAT_KICK)
 
@@ -120,10 +118,20 @@ class SimpleCoach:
         """The play to run; empty leaves the choice to the resolver."""
         return ""
 
+    def go_for_two(self, game: Game, team: int) -> bool:
+        s = game.state
+        return game.rules.two_point_try and (
+            (s.quarter == 4 or s.in_overtime) and s.lead(team) in TWO_POINT_LEADS
+        )
+
+    def milk_window(self) -> float:
+        """Seconds left when a leading team starts milking the clock."""
+        return 480.0
+
     def _tempo(self, s: GameState, team: int) -> Tempo:
         if self.hurrying(s, team):
             return Tempo.HURRY
-        if self.late(s, 480) and s.lead(team) > 0:
+        if self.late(s, self.milk_window()) and s.lead(team) > 0:
             return Tempo.MILK
         return Tempo.NORMAL
 
