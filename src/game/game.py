@@ -229,9 +229,9 @@ class Game:
         if tempo == Tempo.HURRY:
             seconds = self.rng.uniform(8, 13)
         elif tempo == Tempo.MILK:
-            seconds = self.rules.play_clock - self.rng.uniform(1, 2)
+            seconds = self.rules.play_clock - self.rng.uniform(0.2, 1.0)
         else:
-            seconds = self.rng.uniform(28, 36)
+            seconds = self.rng.uniform(35, 38.5)
         if status == ClockStatus.RESTART_ON_READY:
             # The game clock waits for the ready-for-play signal.
             seconds = max(1.0, seconds - 7)

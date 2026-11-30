@@ -101,7 +101,7 @@ class SimpleCoach:
             if choice is not None:
                 return OffenseCall(choice, tempo)
 
-        p_pass = 0.58
+        p_pass = 0.52
         if self.hurrying(s, team) or (self.late(s, 300) and lead < 0):
             p_pass = 0.85
         elif self.late(s, 300) and lead > 0:

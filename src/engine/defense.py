@@ -24,7 +24,7 @@ class Zone:
 def _zones(s: int) -> dict[str, Zone]:
     """The zone catalogue with strength to side ``s``."""
     z = {
-        "deep_middle": Zone((19, 0), 10, True),
+        "deep_middle": Zone((19, 0), 14, True),  # hash to hash, and the seams
         "tampa": Zone((14, 0), 6, True),
         "hook_middle": Zone((9, 0), 5),
         "robber": Zone((10, 0), 6),

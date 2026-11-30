@@ -27,7 +27,7 @@ from src.game.calls import Outcome, PlayResult
 from src.engine.plays import RunPlay
 
 ENGAGE = 1.15  # yards: a blocker this close to his man has him
-LANE_EVERY = 0.2  # seconds between the runner's reads
+LANE_EVERY = 0.12  # seconds between reads for the sharpest runner
 # How far each scheme's blockers step toward the play side when they pick a
 # man: zone steps play side, power and counter block down (inside).
 _SHIFT = {
@@ -48,7 +48,7 @@ class RunPlaySim(PassPlaySim):
     # A back running downhill falls forward for a yard or two when he's hit.
     FALL = (0.65, 0.5)
     # Backs running downhill in traffic break more first hits.
-    TACKLE_BASE = 2.0
+    TACKLE_BASE = 1.8
 
     def __init__(
         self,
@@ -129,7 +129,7 @@ class RunPlaySim(PassPlaySim):
                 self.read_at[i] = delay + 0.25 + (100 - aw) * 0.003
             else:
                 self.secondary.add(i)
-                self.read_at[i] = delay + 0.45 + (100 - aw) * 0.004
+                self.read_at[i] = delay + 0.48 + (100 - aw) * 0.005
             if draw and i not in self.attackers:
                 self.read_at[i] += 0.5  # a draw looks like a pass at first
         self.zone_spot = {
@@ -493,7 +493,10 @@ class RunPlaySim(PassPlaySim):
                 self.lane_y = self.pullers[lead]  # where he's pulling to
             else:
                 self.lane_y = float(self.pos[lead][1]) - self.side * 0.4
-        elif self.t - self.handed_at >= 0.15 and self.t - self.lane_at >= LANE_EVERY:
+        elif (
+            self.t - self.handed_at >= 0.15
+            and self.t - self.lane_at >= self._read_every(c)
+        ):
             self.lane_y = self._pick_lane(c)
             self.lane_at = self.t
         # Run through the lane, not to it, so he doesn't ease up at the line.
@@ -516,12 +519,16 @@ class RunPlaySim(PassPlaySim):
                 return b
         return None
 
+    def _read_every(self, c: int) -> float:
+        """Low Vision re-reads the lanes less often."""
+        return LANE_EVERY + (100 - self.skill(c, Skill.VISION)) * 0.003
+
     def _pick_lane(self, c: int) -> float:
         """Score the lanes from tackle to tackle and the bounce outside; take
         the most open, seen as well as his Vision lets him."""
         here = self.pos[c]
         vision = self.skill(c, Skill.VISION)
-        noise = (100 - vision) * 0.035
+        noise = (100 - vision) * 0.05
         horizon = 7.0
         d = self.side
         lanes = list(self.aim_y + np.arange(-5.0, 5.01, 1.0))
@@ -652,7 +659,7 @@ class RunPlaySim(PassPlaySim):
                 for h, r in self.helpers.items()
             ):
                 block *= 1.3
-            drift = 0.05 + (shed - block) * 0.025
+            drift = -0.05 + (shed - block) * 0.025
             if self._wrong_way(j):
                 drift -= 0.5  # fighting into the wrong gap: easy to wall off
             if self.carrier >= 0 and _dist(self.pos[j], goal) < 2.0:
