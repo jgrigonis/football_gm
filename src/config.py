@@ -14,7 +14,11 @@ class Settings(BaseSettings):
     )
 
     # The app's database.
-    database_url: str = "postgresql://gm:gm@localhost:5432/football_gm"
+    database_url: str = "postgresql://localhost:5432/football_gm"
+
+    # Port for the local dev server (python -m src.api). Not 8000, which is
+    # often taken by other local projects.
+    api_port: int = 8100
 
     # A database the tests may wipe. Empty means tests marked "db" are skipped.
     database_test_url: str = ""

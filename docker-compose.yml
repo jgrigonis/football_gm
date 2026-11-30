@@ -2,7 +2,11 @@
 #
 #   docker compose up -d db
 #
-# Creates football_gm and football_gm_test, matching .env.example.
+# The host port is FOOTBALL_DB_PORT (default 5433, since 5432 is often taken
+# by another Postgres); if you change it, match the port in DATABASE_URL.
+#
+# Optional: for machines without a local Postgres. Creates football_gm and
+# football_gm_test (user gm, password gm).
 
 name: football-gm
 
@@ -14,7 +18,7 @@ services:
       POSTGRES_PASSWORD: gm
       POSTGRES_DB: football_gm
     ports:
-      - "5432:5432"
+      - "${FOOTBALL_DB_PORT:-5433}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./scripts/create_test_db.sql:/docker-entrypoint-initdb.d/create_test_db.sql:ro

@@ -1,5 +1,5 @@
-"""The game engine.
+"""The shared game layer: game state, rules, clock and the play-call contract.
 
-Milestone 1 (see README) adds the shared game layer here: game state,
-downs, scoring, the clock rules and penalty enforcement.
+Milestone 1 drives it with a stub resolver (stub.py) and a rule-of-thumb coach
+(simple_coach.py). The play engine and fast engine plug in as resolvers.
 """
