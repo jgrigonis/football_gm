@@ -1,0 +1,59 @@
+"""The replay a play produces: every player's position and body state per tick.
+
+The client animates this; the server never renders. Coordinates are yards
+relative to the ball at the snap (x downfield for the offense, y to the
+offense's right), so the viewer adds the line of scrimmage itself.
+"""
+
+from dataclasses import dataclass, field
+from enum import IntEnum
+
+
+class Body(IntEnum):
+    RUNNING = 0
+    ENGAGED = 1
+    TACKLING = 2  # wrapping up, or being wrapped up and dragged down
+    STUMBLING = 3
+    DOWN = 4
+
+
+@dataclass
+class Frame:
+    t: float
+    positions: list[float]  # x0, y0, x1, y1, ... for the 22 players
+    bodies: list[int]
+    ball: tuple[float, float, float]  # x, y, height
+    carrier: int  # player index, or -1 while the ball is loose or in the air
+
+
+@dataclass
+class Replay:
+    dt: float
+    ball_on: int
+    play: str
+    coverage: str
+    players: list[dict]  # slot, team (0 offense, 1 defense), position, number
+    frames: list[Frame] = field(default_factory=list)
+    events: list[tuple[float, str]] = field(default_factory=list)
+    summary: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "dt": self.dt,
+            "ball_on": self.ball_on,
+            "play": self.play,
+            "coverage": self.coverage,
+            "players": self.players,
+            "frames": [
+                {
+                    "t": f.t,
+                    "p": f.positions,
+                    "b": f.bodies,
+                    "ball": list(f.ball),
+                    "c": f.carrier,
+                }
+                for f in self.frames
+            ],
+            "events": [{"t": t, "text": text} for t, text in self.events],
+            "summary": self.summary,
+        }

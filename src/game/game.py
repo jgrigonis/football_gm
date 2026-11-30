@@ -774,6 +774,7 @@ class Game:
                 penalty_yards=penalty.yards if penalty else 0,
                 penalty_accepted=accepted,
                 score=(s.score[0], s.score[1]),
+                replay=result.replay,
             )
         )
 

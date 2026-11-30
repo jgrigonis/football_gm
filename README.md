@@ -49,6 +49,9 @@ uv run ruff check src tests && uv run ruff format --check .
 uv run python -m src.api          # then open http://localhost:8100/health
 uv run python -m src.game         # sim one stub game: play-by-play and box score
 uv run python -m src.game --games 10000   # rule check over many games
+uv run python -m src.engine       # 300 play-engine pass plays: summary stats
+uv run python -m src.engine --game        # a full game of play-engine pass plays
+uv run python -m src.engine --play Smash --coverage "Cover 3" --replay play.json
 ```
 
 The dev server runs on port 8100 (`API_PORT` in `.env`), since 8000 is often

@@ -1,0 +1,1082 @@
+"""The play engine: a tick-based sim of all 22 players (passing core).
+
+Every tick (20 a second) runs the same steps for every player:
+
+1. Perceive: each player sees the field as it was a moment ago, by Awareness.
+2. Decide: the player's assignment picks a target point and an effort.
+3. Move: steering within the player's top speed and acceleration, then
+   bodies are pushed apart so nobody passes through anybody.
+4. Contests: blocks (a leverage meter per rusher), sacks, the throw, the
+   catch point and tackles. Ratings set the odds; the seeded RNG decides.
+5. Record: positions, body states and the ball go into the replay.
+
+Outcomes come out of the movement: separation, pressure and yards after the
+catch are never rolled directly.
+"""
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from src.engine.players import Lineup, Player, Skill
+from src.engine.plays import RUSHERS, ROUTES, SIT_ROUTES, Coverage, PassPlay, NICKEL
+from src.engine.replay import Body, Frame, Replay
+from src.game.calls import Outcome, PlayResult
+
+DT = 0.05
+SIDELINE = 53.33 / 2
+RADIUS = 0.42  # body radius in yards
+MAX_PLAY_TIME = 14.0
+GRAVITY = 10.7  # yards / s^2
+TACKLE_REACH = 1.1
+
+OFFENSE, DEFENSE = 0, 1
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    n = math.hypot(v[0], v[1])
+    return v / n if n > 1e-9 else np.zeros(2)
+
+
+def _dist(a: np.ndarray, b: np.ndarray) -> float:
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def _intercept_time(rel: np.ndarray, v: np.ndarray, speed: float) -> float:
+    """Seconds until a chaser at ``speed`` can meet a target at ``rel``
+    (relative position) moving at ``v``; large if he never can."""
+    a = float(v @ v) - speed * speed
+    b = 2 * float(rel @ v)
+    c = float(rel @ rel)
+    if abs(a) < 1e-6:
+        return -c / b if b < 0 else 9.0
+    disc = b * b - 4 * a * c
+    if disc < 0:
+        return 9.0
+    roots = [(-b - math.sqrt(disc)) / (2 * a), (-b + math.sqrt(disc)) / (2 * a)]
+    good = [r for r in roots if r > 0]
+    return min(good) if good else 9.0
+
+
+@dataclass
+class Ball:
+    start: np.ndarray
+    end: np.ndarray
+    launch_t: float
+    arrive_t: float
+    target: int  # intended receiver
+    throwaway: bool = False
+
+    def position(self, t: float) -> tuple[float, float, float]:
+        span = max(self.arrive_t - self.launch_t, 1e-6)
+        s = min(max((t - self.launch_t) / span, 0.0), 1.0)
+        xy = self.start + (self.end - self.start) * s
+        peak = GRAVITY * span * span / 8
+        z = 2.0 + 4 * peak * s * (1 - s) - 0.8 * s
+        return float(xy[0]), float(xy[1]), float(z)
+
+
+class PassPlaySim:
+    """Runs one pass play. Build it, call run(), read result and replay."""
+
+    def __init__(
+        self,
+        play: PassPlay,
+        coverage: Coverage,
+        offense: Lineup,
+        defense: Lineup,
+        ball_on: int,
+        rng: np.random.Generator,
+    ):
+        self.play = play
+        self.coverage = coverage
+        self.ball_on = ball_on
+        self.yards_to_goal = 100 - ball_on
+        self.rng = rng
+
+        self.slots: list[str] = []
+        self.team: list[int] = []
+        self.players: list[Player] = []
+        start = []
+        for slot, xy in play.formation.items():
+            self.slots.append(slot)
+            self.team.append(OFFENSE)
+            self.players.append(offense.players[slot])
+            start.append(xy)
+        for slot, xy in NICKEL.items():
+            self.slots.append(slot)
+            self.team.append(DEFENSE)
+            self.players.append(defense.players[slot])
+            start.append(coverage.shift.get(slot, xy))
+        self.n = len(self.slots)
+        self.index = {slot: i for i, slot in enumerate(self.slots)}
+        self.pos = np.array(start, dtype=float)
+        self.vel = np.zeros((self.n, 2))
+        self.history: list[np.ndarray] = [self.pos.copy()]
+
+        p = self.players
+        self.top_speed = np.array([pl.top_speed for pl in p])
+        self.accel = np.array([pl.acceleration for pl in p])
+        self.mass = np.array([pl.weight for pl in p])
+        self.delay_ticks = [max(1, round(pl.reaction_delay / DT)) for pl in p]
+        self.body = [Body.RUNNING] * self.n
+        self.body_until = [0.0] * self.n
+        self.last_tackle_try = [-9.0] * self.n
+
+        self.t = 0.0
+        self.phase = "pocket"  # pocket -> air -> run -> dead
+        self.qb = self.index["QB"]
+        self.carrier = self.qb
+        self.ball: Ball | None = None
+        self.events: list[tuple[float, str]] = []
+        self.outcome: Outcome | None = None
+        self.out_of_bounds = False
+        self.catch_x = 0.0
+        self.tackled_at: float | None = None
+        self.fumble = False
+
+        self._setup_routes()
+        self._setup_protection()
+        self.read_idx = 0
+        self.read_started = None
+        self.throw_decided_at: float | None = None
+        self.throw_target: int | None = None
+        self.under_pressure = False
+
+        self.replay = Replay(
+            dt=DT,
+            ball_on=ball_on,
+            play=play.name,
+            coverage=coverage.name,
+            players=[
+                {
+                    "slot": self.slots[i],
+                    "team": self.team[i],
+                    "position": p[i].position,
+                    "number": p[i].number,
+                }
+                for i in range(self.n)
+            ],
+        )
+        self._record()
+
+    # ------------------------------------------------------------- setup
+
+    def _setup_routes(self) -> None:
+        self.route_points: dict[int, list[np.ndarray]] = {}
+        self.route_step: dict[int, int] = {}
+        self.route_sits: dict[int, bool] = {}
+        self.break_time: dict[int, float] = {}
+        for slot, route in self.play.routes.items():
+            i = self.index[slot]
+            x0, y0 = self.pos[i]
+            out = 1.0 if y0 > 0.5 else -1.0
+            pts = []
+            for dx, dout in ROUTES[route]:
+                y = float(np.clip(y0 + dout * out, -SIDELINE + 1.2, SIDELINE - 1.2))
+                pts.append(np.array([x0 + dx, y]))
+            self.route_points[i] = pts
+            self.route_step[i] = 0
+            self.route_sits[i] = route in SIT_ROUTES
+        self.receivers = list(self.route_points)
+
+    def _setup_protection(self) -> None:
+        pairs = {"DE_L": "LT", "DT_L": "LG", "DT_R": "RG", "DE_R": "RT"}
+        self.blocker_of = {self.index[r]: self.index[b] for r, b in pairs.items()}
+        self.rusher_of = {b: r for r, b in self.blocker_of.items()}
+        self.helper = self.index["C"]  # the center doubles the left DT
+        self.helped = self.index["DT_L"]
+        self.rushers = [self.index[r] for r in RUSHERS]
+        self.engaged: dict[int, int] = {}  # rusher -> blocker
+        self.meter: dict[int, float] = {}
+        self.free_rushers: set[int] = set()
+        self.man = {self.index[d]: self.index[r] for d, r in self.coverage.man.items()}
+        self.man_cushion = {
+            d: max(1.0, float(self.pos[d][0] - self.pos[r][0]))
+            for d, r in self.man.items()
+        }
+        self.zones = {self.index[d]: z for d, z in self.coverage.zones.items()}
+        # Small play-to-play variation: landmarks and how hard each man runs.
+        self.zone_jitter = {d: self.rng.normal(0, 0.8, 2) for d in self.zones}
+        self.pace = self.rng.normal(1.0, 0.03, self.n).clip(0.92, 1.05)
+        # Downfield blocks after the catch: player -> (opponent, until).
+        self.run_blocks: dict[int, tuple[int, float]] = {}
+
+    # ---------------------------------------------------------- helpers
+
+    def skill(self, i: int, s: Skill) -> float:
+        return self.players[i].skill(s)
+
+    def perceived(self, i: int, j: int, extra_ticks: int = 0) -> np.ndarray:
+        k = max(0, len(self.history) - 1 - self.delay_ticks[i] - extra_ticks)
+        return self.history[k][j]
+
+    def perceived_vel(self, i: int, j: int, extra_ticks: int = 0) -> np.ndarray:
+        k = max(0, len(self.history) - 1 - self.delay_ticks[i] - extra_ticks)
+        k0 = max(0, k - 2)
+        if k == k0:
+            return np.zeros(2)
+        return (self.history[k][j] - self.history[k0][j]) / ((k - k0) * DT)
+
+    def opponents(self, i: int) -> range:
+        return range(11, 22) if self.team[i] == OFFENSE else range(0, 11)
+
+    def teammates(self, i: int) -> range:
+        return range(0, 11) if self.team[i] == OFFENSE else range(11, 22)
+
+    def event(self, text: str) -> None:
+        self.events.append((round(self.t, 2), text))
+
+    def active(self, i: int) -> bool:
+        return self.body[i] not in (Body.DOWN,)
+
+    # -------------------------------------------------------------- loop
+
+    def run(self) -> tuple[PlayResult, Replay]:
+        self.event("Snap")
+        while self.phase != "dead" and self.t < MAX_PLAY_TIME:
+            self.tick()
+        if self.phase != "dead":
+            self._end_play("time")
+        return self._result(), self.replay
+
+    def tick(self) -> None:
+        self.t = round(self.t + DT, 3)
+        for i in range(self.n):
+            if self.body[i] == Body.STUMBLING and self.t >= self.body_until[i]:
+                self.body[i] = Body.RUNNING
+        targets = np.zeros((self.n, 2))
+        effort = np.ones(self.n)
+        for i in range(self.n):
+            targets[i], effort[i] = self.decide(i)
+        self.move(targets, effort)
+        self.contests()
+        self.history.append(self.pos.copy())
+        self._record()
+
+    # ------------------------------------------------------------ decide
+
+    def decide(self, i: int) -> tuple[np.ndarray, float]:
+        here = self.pos[i]
+        if self.body[i] == Body.DOWN:
+            return here, 0.0
+        if self.phase == "run":
+            return self._decide_run_phase(i)
+        if self.team[i] == OFFENSE:
+            if i == self.qb:
+                return self._decide_qb()
+            if i in self.rusher_of or i == self.helper:
+                return self._decide_blocker(i)
+            if i in self.route_points:
+                return self._decide_receiver(i)
+            return here, 0.0
+        if i in self.rushers:
+            return self._decide_rusher(i)
+        if self.phase == "air" and self._breaks_on_ball(i):
+            return self.ball.end, 1.0
+        if i in self.man:
+            return self._decide_man(i)
+        if i in self.zones:
+            return self._decide_zone(i)
+        return here, 0.0
+
+    def _decide_qb(self) -> tuple[np.ndarray, float]:
+        qb = self.qb
+        here = self.pos[qb]
+        spot = np.array([-self.play.drop_depth, 0.0])
+        if self.phase != "pocket" or self.t < 0.9:
+            return spot, 1.0
+        # Slide away from a free rusher bearing down.
+        threat = None
+        for r in self.free_rushers:
+            if self.body[r] == Body.RUNNING:
+                d = _dist(self.perceived(qb, r), here)
+                if d < 4.0 and (threat is None or d < threat[0]):
+                    threat = (d, r)
+        if threat:
+            # A step or two away from him, staying in the pocket.
+            away = _unit(here - self.perceived(qb, threat[1]))
+            target = here + away * 1.5
+            target[0] = min(max(target[0], -self.play.drop_depth - 2), -3.0)
+            target[1] = float(np.clip(target[1], -4, 4))
+            return target, 0.35
+        return spot, 0.4
+
+    def _decide_blocker(self, i: int) -> tuple[np.ndarray, float]:
+        qb_pos = self.pos[self.qb]
+        if i == self.helper:
+            r = self.helped
+            if r in self.engaged:
+                side = np.array([-0.2, 0.9 if self.pos[r][1] > 0 else -0.9])
+                return self.pos[self.engaged[r]] + side, 1.0
+            return np.array([-1.6, 0.0]), 0.6
+        r = self.rusher_of[i]
+        if r in self.engaged:
+            return self.pos[i], 0.0  # moved with the rusher in the block step
+        if r in self.free_rushers:
+            return self.pos[i], 0.3
+        rp = self.perceived(i, r)
+        target = rp + _unit(qb_pos - rp) * 1.0
+        # Kick-slide back into the pass set.
+        target[0] = min(target[0], -1.2 - 1.6 * min(self.t, 1.0))
+        return target, 0.8
+
+    def _decide_rusher(self, i: int) -> tuple[np.ndarray, float]:
+        if i in self.engaged:
+            return self.pos[i], 0.0
+        qb_seen = self.perceived(i, self.qb)
+        if self.phase == "air":
+            return self.pos[self.qb], 0.4
+        lead = self.perceived_vel(i, self.qb) * 0.3
+        return qb_seen + lead, 1.0
+
+    def _decide_receiver(self, i: int) -> tuple[np.ndarray, float]:
+        if self.slots[i] == "RB" and self.t < self.play.rb_release_time:
+            y = self.pos[i][1]
+            return np.array([-4.3, y]), 0.3
+        if self.phase == "air" and self.ball and i == self.ball.target:
+            if self.t >= self.ball.launch_t + self.players[i].reaction_delay * 0.6:
+                return self.ball.end, 1.0
+        pts = self.route_points[i]
+        step = self.route_step[i]
+        target = pts[step]
+        if _dist(self.pos[i], target) < 0.9 and step < len(pts) - 1:
+            self.route_step[i] = step + 1
+            self.break_time[i] = self.t
+            target = pts[step + 1]
+        if step == len(pts) - 1 and self.route_sits[i]:
+            if _dist(self.pos[i], target) < 0.6:
+                return target, 0.0
+        target = target.copy()
+        target[0] = min(target[0], self.yards_to_goal + 8)
+        return target, 1.0
+
+    def _man_extra_delay(self, receiver: int, defender: int) -> int:
+        """Route running buys separation: a late read at the break."""
+        bt = self.break_time.get(receiver)
+        if bt is None or self.t - bt > 0.6:
+            return 0
+        edge = self.skill(receiver, Skill.ROUTE_RUNNING) - self.skill(
+            defender, Skill.MAN_COVERAGE
+        )
+        return max(0, round((0.22 + edge * 0.006) / DT))
+
+    def _decide_man(self, i: int) -> tuple[np.ndarray, float]:
+        r = self.man[i]
+        extra = self._man_extra_delay(r, i)
+        rp = self.perceived(i, r, extra)
+        rv = self.perceived_vel(i, r, extra)
+        lead = rp + rv * 0.4
+        # Inside leverage, and stay on top: keep a cushion that shrinks as
+        # the play goes on, and don't come downhill before he gets close.
+        inside = -1.0 if rp[1] > 0 else 1.0
+        if abs(rp[1]) < 3:
+            inside = 0.0
+        # Start with the alignment's cushion and give it up gradually; never
+        # come downhill at a receiver who is still coming at him.
+        cushion = max(1.0, self.man_cushion[i] - 2.0 * self.t)
+        x = max(lead[0] + cushion, self.pos[i][0] - 0.3)
+        if rv[0] < 2.0 and self.t > 1.0:
+            x = lead[0] + cushion
+        return np.array([x, lead[1] + inside * 0.9]), 1.0
+
+    def _decide_zone(self, i: int) -> tuple[np.ndarray, float]:
+        z = self.zones[i]
+        lm = np.array(z.landmark, dtype=float) + self.zone_jitter[i]
+        if self.t < 0.5:
+            return lm, 1.0
+        best = None
+        for r in self.receivers:
+            if self.slots[r] == "RB" and self.t < self.play.rb_release_time:
+                continue
+            rp = self.perceived(i, r)
+            if abs(rp[1] - lm[1]) > z.width:
+                continue
+            if z.deep:
+                if rp[0] < lm[0] - 9:
+                    continue
+                score = rp[0]  # the deepest threat
+            else:
+                # Under zones carry a vertical route a few yards past them.
+                if not -7 <= rp[0] - lm[0] <= 11:
+                    continue
+                score = -_dist(rp, lm)
+            if best is None or score > best[0]:
+                best = (score, r, rp)
+        if best is None:
+            return lm, 0.8
+        rp = best[2]
+        rv = self.perceived_vel(i, best[1])
+        if z.deep:
+            depth = max(lm[0], rp[0] + 3.5 + max(rv[0], 0.0) * 0.8)
+            target = np.array([depth, lm[1] + 0.6 * (rp[1] + rv[1] * 0.4 - lm[1])])
+        else:
+            target = lm + 0.7 * (rp + rv * 0.3 - lm)
+        return target, 1.0
+
+    def _breaks_on_ball(self, i: int) -> bool:
+        b = self.ball
+        if b is None or b.throwaway:
+            return False
+        delay = self.players[i].reaction_delay
+        if i in self.zones:
+            delay -= (self.skill(i, Skill.ZONE_COVERAGE) - 50) * 0.002
+        if self.t < b.launch_t + delay:
+            return False
+        remaining = b.arrive_t - self.t
+        need = max(0.0, _dist(self.pos[i], b.end) - 1.0) / self.top_speed[i]
+        return need <= remaining + 0.6
+
+    def _decide_run_phase(self, i: int) -> tuple[np.ndarray, float]:
+        c = self.carrier
+        if i == c:
+            return self._decide_carrier(i)
+        if i in self.run_blocks:
+            opp, until = self.run_blocks[i]
+            if self.t < until:
+                return self.pos[i], 0.0
+            del self.run_blocks[i]
+        if self.team[i] != self.team[c]:
+            cp = self.perceived(i, c)
+            cv = self.perceived_vel(i, c)
+            here = self.pos[i]
+            if _dist(here, self.pos[c]) < 3.0:
+                # Up close a defender plays the body in front of him.
+                return self.pos[c] + self.vel[c] * 0.15, 1.0
+            # Take a pursuit angle: run to where he'll be, allowing for
+            # seeing him a moment late.
+            cp = cp + cv * self.players[i].reaction_delay
+            t_hit = _intercept_time(cp - here, cv, self.top_speed[i])
+            return cp + cv * min(t_hit, 2.5), 1.0
+        # Teammates of the carrier block the nearest pursuer.
+        best = None
+        for j in self.opponents(i):
+            if self.body[j] != Body.RUNNING:
+                continue
+            d = _dist(self.pos[j], self.pos[c])
+            if d < 12 and (best is None or d < best[0]):
+                best = (d, j)
+        if best is None:
+            return self.pos[c], 0.5
+        j = best[1]
+        return self.pos[j] + _unit(self.pos[c] - self.pos[j]) * 0.8, 1.0
+
+    def _decide_carrier(self, i: int) -> tuple[np.ndarray, float]:
+        if self.body[i] == Body.TACKLING:
+            return self.pos[i] + self.vel[i] * 0.3, 0.5
+        d = 1.0 if self.team[i] == OFFENSE else -1.0
+        here = self.pos[i]
+        steer = np.array([d * 1.0, 0.0])
+        # Bend away from defenders ahead of him; Elusiveness and Vision set
+        # how sharply he reads and avoids them.
+        skill = (self.skill(i, Skill.ELUSIVENESS) + self.skill(i, Skill.VISION)) / 120
+        for j in self.opponents(i):
+            if self.body[j] in (Body.DOWN, Body.ENGAGED):
+                continue
+            seen = self.perceived(i, j)
+            off = here - seen
+            dist = math.hypot(*off)
+            ahead = (seen[0] - here[0]) * d
+            if dist > 6 or ahead < -0.5:
+                continue
+            w = ((6 - dist) / 6) ** 2
+            lateral = np.array([0.0, np.sign(off[1]) or 1.0])
+            steer += lateral * w * 0.6 * skill
+        if abs(here[1]) > SIDELINE - 4:
+            steer[1] -= np.sign(here[1]) * 0.6
+        if steer[0] * d < 0.25:
+            steer[0] = 0.25 * d
+        return here + _unit(steer) * 5.0, 1.0
+
+    # -------------------------------------------------------------- move
+
+    def move(self, targets: np.ndarray, effort: np.ndarray) -> None:
+        for i in range(self.n):
+            if self.body[i] == Body.DOWN:
+                self.vel[i] = 0
+                continue
+            if i in self.engaged or i in self.engaged.values():
+                continue  # pass-pro pairs move in the block step
+            vmax = self.top_speed[i] * effort[i] * self.pace[i]
+            if self.body[i] == Body.STUMBLING:
+                vmax *= 0.35
+            elif self.body[i] == Body.ENGAGED:
+                vmax *= 0.25
+            if i == self.carrier and self.phase == "pocket" and i != self.qb:
+                vmax *= 1.0
+            to = targets[i] - self.pos[i]
+            d = math.hypot(to[0], to[1])
+            if d < 0.05 or vmax <= 0:
+                want = np.zeros(2)
+            else:
+                speed = min(vmax, math.sqrt(2 * self.accel[i] * d))
+                want = to / d * speed
+            dv = want - self.vel[i]
+            agility = 0.7 + 0.006 * self.skill(i, Skill.AGILITY)
+            limit = self.accel[i] * agility * DT
+            n = math.hypot(dv[0], dv[1])
+            if n > limit:
+                dv *= limit / n
+            self.vel[i] += dv
+            self.pos[i] += self.vel[i] * DT
+        self._separate_bodies()
+
+    def _separate_bodies(self) -> None:
+        pos = self.pos
+        diff = pos[:, None, :] - pos[None, :, :]
+        d = np.hypot(diff[..., 0], diff[..., 1])
+        close = np.argwhere(np.triu(d < 2 * RADIUS, 1))
+        paired = set()
+        for r, b in self.engaged.items():
+            paired.add((min(r, b), max(r, b)))
+        for i, j in close:
+            if (i, j) in paired:
+                continue
+            if self.body[i] == Body.DOWN or self.body[j] == Body.DOWN:
+                continue
+            if self.phase == "run" and self.carrier in (i, j):
+                continue  # contact with the carrier is a tackle contest
+            overlap = 2 * RADIUS - d[i, j]
+            u = diff[i, j] / d[i, j] if d[i, j] > 1e-6 else np.array([0.0, 1.0])
+            mi, mj = self.mass[i], self.mass[j]
+            pos[i] += u * overlap * mj / (mi + mj)
+            pos[j] -= u * overlap * mi / (mi + mj)
+
+    # ---------------------------------------------------------- contests
+
+    def contests(self) -> None:
+        if self.phase in ("pocket", "air"):
+            self._blocks()
+        if self.phase == "pocket":
+            self._sack_check()
+            if self.phase == "pocket":
+                self._qb_decision()
+        if self.phase == "air" and self.t >= self.ball.arrive_t:
+            self._catch_point()
+        if self.phase == "run":
+            self._run_contests()
+
+    def _blocks(self) -> None:
+        qb_pos = self.pos[self.qb]
+        release = self.ball is not None and self.t > self.ball.launch_t + 0.4
+        for r in self.rushers:
+            if r in self.free_rushers:
+                continue
+            b = self.blocker_of[r]
+            if r not in self.engaged:
+                if release:
+                    continue
+                if _dist(self.pos[r], self.pos[b]) < 1.15:
+                    self.engaged[r] = b
+                    self.meter[r] = 0.0
+                    self.body[r] = self.body[b] = Body.ENGAGED
+                continue
+            if release:
+                del self.engaged[r]
+                self.body[r] = self.body[b] = Body.RUNNING
+                self.free_rushers.add(r)
+                continue
+            rush = (
+                0.6 * self.skill(r, Skill.PASS_RUSH)
+                + 0.2 * self.skill(r, Skill.STRENGTH)
+                + 0.2 * self.skill(r, Skill.SPEED)
+            )
+            block = (
+                0.6 * self.skill(b, Skill.PASS_BLOCKING)
+                + 0.25 * self.skill(b, Skill.STRENGTH)
+                + 0.15 * self.skill(b, Skill.AGILITY)
+            )
+            if r == self.helped and _dist(self.pos[self.helper], self.pos[r]) < 2.2:
+                block *= 1.3
+            drift = 0.28 + (rush - block) * 0.012
+            m = self.meter[r] + drift * DT + 0.45 * math.sqrt(DT) * self.rng.normal()
+            m = max(m, -1.0)
+            self.meter[r] = m
+            if m >= 1.0:
+                del self.engaged[r]
+                self.free_rushers.add(r)
+                self.body[r] = Body.RUNNING
+                # He wins with a move, so he comes out of it already moving.
+                self.vel[r] = _unit(qb_pos - self.pos[r]) * self.top_speed[r] * 0.6
+                self.body[b] = Body.STUMBLING
+                self.body_until[b] = self.t + 0.5
+                self.event(f"{self.slots[r]} beats {self.slots[b]}")
+                continue
+            # The pair drifts toward the QB as the rusher pushes the pocket.
+            toward = _unit(qb_pos - self.pos[r])
+            push = 0.4 + 1.3 * max(m, 0.0)
+            self.vel[r] = toward * push
+            self.pos[r] += self.vel[r] * DT
+            # The blocker stays square in front of him, sliding there no
+            # faster than he can move.
+            spot = self.pos[r] + toward * 0.95
+            step = spot - self.pos[b]
+            n = math.hypot(step[0], step[1])
+            limit = self.top_speed[b] * DT
+            if n > limit:
+                step *= limit / n
+            self.vel[b] = step / DT
+            self.pos[b] += step
+
+    def _sack_check(self) -> None:
+        qb = self.qb
+        for r in self.free_rushers:
+            if self.body[r] != Body.RUNNING:
+                continue
+            if _dist(self.pos[r], self.pos[qb]) > 0.95:
+                continue
+            p = self._tackle_probability(r, qb)
+            if self.rng.random() < p:
+                self.event(f"{self.slots[r]} sacks the QB")
+                self.outcome = Outcome.SACK
+                self.body[r] = self.body[qb] = Body.DOWN
+                self._end_play("sack")
+                return
+            self.body[r] = Body.STUMBLING
+            self.body_until[r] = self.t + 0.7
+            self.event(f"QB escapes {self.slots[r]}")
+
+    def _pressure_time(self) -> float:
+        """Seconds until the nearest free rusher he can see gets to him.
+
+        He sees rushers in front of where he's looking; one coming from
+        his blind side he only feels when he's nearly there.
+        """
+        qb = self.qb
+        best = 9.0
+        reads = self.play.reads
+        look = reads[min(self.read_idx, len(reads) - 1)][0]
+        facing = _unit(self.pos[self.index[look]] - self.pos[qb])
+        for r in self.free_rushers:
+            if self.body[r] != Body.RUNNING:
+                continue
+            seen = self.perceived(qb, r)
+            d = _dist(seen, self.pos[qb])
+            if float(_unit(seen - self.pos[qb]) @ facing) < 0.2 and d > 1.8:
+                continue
+            best = min(best, max(0.0, d - 0.95) / self.top_speed[r])
+        return best
+
+    def _qb_decision(self) -> None:
+        qb = self.qb
+        if self.throw_decided_at is not None:
+            if self.t >= self.throw_decided_at + self._release_time():
+                self._throw(self.throw_target)
+            return
+        if self.t < 0.7:
+            return
+        pressure = self._pressure_time()
+        self.under_pressure = pressure < 0.6
+        reads = self.play.reads
+        available = [(slot, rt) for slot, rt in reads if self.t >= rt]
+        if not available:
+            return
+        if self.read_idx < len(reads):
+            slot, rt = reads[self.read_idx]
+            if self.t >= rt:
+                if self.read_started is None:
+                    self.read_started = self.t
+                r = self.index[slot]
+                if self._cushion(r) >= self._throw_bar():
+                    self._decide_throw(r)
+                    return
+                if self.t - self.read_started > 0.45:
+                    self.read_idx += 1
+                    self.read_started = None
+        if self.under_pressure or self.read_idx >= len(reads) or self.t > 4.0:
+            # Under pressure he only has time for the read he's on and the
+            # next one; once through the progression he takes the best.
+            if self.under_pressure and self.read_idx < len(reads):
+                near = {s for s, _ in reads[self.read_idx : self.read_idx + 2]}
+                options = [(s, t) for s, t in available if s in near]
+            else:
+                options = available
+            best = max(
+                ((self._cushion(self.index[s]), self.index[s]) for s, _ in options),
+                key=lambda c: c[0],
+                default=(-99.0, -1),
+            )
+            bar = -0.5 if self.under_pressure else -0.6
+            if best[0] >= bar:
+                self._decide_throw(best[1])
+            elif self.t > 4.5 or (
+                self.under_pressure
+                and self.rng.random()
+                < (0.008 + 0.0002 * self.skill(qb, Skill.COMPOSURE))
+            ):
+                self._throw_away()
+
+    def _throw_bar(self) -> float:
+        # Higher Awareness waits for a cleaner window.
+        return 0.0 + (self.skill(self.qb, Skill.AWARENESS) - 50) * 0.01
+
+    def _release_time(self) -> float:
+        return 0.12 + (100 - self.skill(self.qb, Skill.RELEASE)) * 0.003
+
+    def _ball_speed(self, dist: float) -> float:
+        v = 17.0 + 0.13 * self.skill(self.qb, Skill.ARM_STRENGTH)
+        loft = 1 - 0.3 * min(1.0, max(0.0, dist - 18) / 30)
+        return v * loft
+
+    def _aim(self, r: int, seen_by: int) -> tuple[np.ndarray, float]:
+        """Where to put the ball for receiver ``r``, and the flight time."""
+        qb_pos = self.pos[self.qb]
+        rp = self.perceived(seen_by, r)
+        rv = self.perceived_vel(seen_by, r)
+        sitting = (
+            self.route_sits.get(r)
+            and self.route_step.get(r, 0) == len(self.route_points[r]) - 1
+            and _dist(rp, self.route_points[r][-1]) < 1.5
+        )
+        if sitting:
+            rv = np.zeros(2)
+        flight = 0.3
+        aim = rp
+        # The QB sees him a moment late, so he leads by that much more.
+        seen_late = self.players[seen_by].reaction_delay
+        for _ in range(3):
+            aim = rp + rv * (flight + self._release_time() + seen_late)
+            aim[1] = float(np.clip(aim[1], -SIDELINE + 0.8, SIDELINE - 0.8))
+            aim[0] = min(aim[0], self.yards_to_goal + 9)
+            dist = _dist(aim, qb_pos)
+            flight = dist / self._ball_speed(dist)
+        return aim, flight
+
+    def _cushion(self, r: int) -> float:
+        """Yards of room the receiver should have when the ball arrives.
+
+        Each defender is projected along his current path to the arrival
+        time, then given the ground he can make up after he reacts to the
+        throw. Defenders under the throwing lane narrow the window.
+        """
+        qb = self.qb
+        aim, flight = self._aim(r, qb)
+        arrive = flight + self._release_time()
+        qb_pos = self.pos[qb]
+        seg = aim - qb_pos
+        seg_len2 = float(seg @ seg) or 1e-6
+        best = 99.0
+        lane_penalty = 0.0
+        for j in range(11, 22):
+            if self.body[j] == Body.DOWN:
+                continue
+            dp = self.perceived(qb, j)
+            dv = self.perceived_vel(qb, j)
+            react = self.players[j].reaction_delay + 0.1
+            window = max(0.0, arrive - react)
+            # Either he keeps running his path and adjusts late, or he
+            # breaks straight for the spot once he reads the throw.
+            ahead = dp + dv * arrive
+            follow = _dist(ahead, aim) - self.top_speed[j] * window * 0.5
+            breaks = _dist(dp, aim) - self.top_speed[j] * window * 0.85
+            best = min(best, min(follow, breaks) - self.players[j].reach)
+            if j in self.rushers:
+                continue
+            rel = dp - qb_pos
+            s = float(rel @ seg) / seg_len2
+            if 0.2 < s < 0.85:
+                perp = abs(seg[0] * rel[1] - seg[1] * rel[0]) / math.sqrt(seg_len2)
+                if perp < 1.2:
+                    lane_penalty = max(lane_penalty, 1.5 * (1.2 - perp))
+        return best - lane_penalty
+
+    def _decide_throw(self, r: int) -> None:
+        self.throw_decided_at = self.t
+        self.throw_target = r
+
+    def _throw(self, r: int) -> None:
+        qb = self.qb
+        aim, flight = self._aim(r, qb)
+        dist = _dist(aim, self.pos[qb])
+        acc_skill = (
+            self.skill(qb, Skill.SHORT_ACCURACY)
+            if dist < 15
+            else self.skill(qb, Skill.DEEP_ACCURACY)
+        )
+        sd = 0.25 + dist * (0.02 + (70 - acc_skill) * 0.0004)
+        if self.under_pressure:
+            sd *= 1.0 + (100 - self.skill(qb, Skill.COMPOSURE)) * 0.01
+        aim = aim + self.rng.normal(0, sd, 2)
+        dist = _dist(aim, self.pos[qb])
+        flight = dist / self._ball_speed(dist)
+        self.ball = Ball(
+            start=self.pos[qb].copy(),
+            end=aim,
+            launch_t=self.t,
+            arrive_t=self.t + flight,
+            target=r,
+        )
+        self.phase = "air"
+        self.carrier = -1
+        self.event(f"Pass to {self.slots[r]}, {dist:.0f} yards in the air")
+
+    def _throw_away(self) -> None:
+        qb = self.qb
+        side = 1.0 if self.pos[qb][1] >= 0 else -1.0
+        end = np.array([self.pos[qb][0] + 12, side * (SIDELINE + 3)])
+        dist = _dist(end, self.pos[qb])
+        self.ball = Ball(
+            start=self.pos[qb].copy(),
+            end=end,
+            launch_t=self.t,
+            arrive_t=self.t + dist / self._ball_speed(dist),
+            target=-1,
+            throwaway=True,
+        )
+        self.phase = "air"
+        self.carrier = -1
+        self.event("Thrown away")
+
+    def _catch_point(self) -> None:
+        b = self.ball
+        if b.throwaway:
+            self.outcome = Outcome.PASS_INCOMPLETE
+            self._end_play("incomplete")
+            return
+        land = b.end
+        r = b.target
+        if abs(land[1]) > SIDELINE or land[0] > self.yards_to_goal + 10:
+            self.outcome = Outcome.PASS_INCOMPLETE
+            self.event("Out of reach")
+            self._end_play("incomplete")
+            return
+        d_r = _dist(self.pos[r], land)
+        reach_r = self.players[r].reach
+        in_reach = d_r <= reach_r
+        defenders = sorted(
+            (
+                (_dist(self.pos[j], land), j)
+                for j in range(11, 22)
+                if self.body[j] in (Body.RUNNING, Body.STUMBLING)
+            ),
+        )
+        for dj, j in defenders:
+            reach_j = self.players[j].reach
+            if dj > reach_j:
+                break
+            q = 1 - dj / reach_j
+            bs = self.skill(j, Skill.BALL_SKILLS) / 60
+            if in_reach:
+                p_int, p_def = 0.12 * q * bs, 0.5 * q * bs
+            else:
+                p_int, p_def = 0.45 * q * bs, 0.35 * q
+            roll = self.rng.random()
+            if roll < p_int:
+                self.event(f"Intercepted by {self.slots[j]}")
+                self._start_run(j, intercepted=True)
+                return
+            if roll < p_int + p_def:
+                self.event(f"Broken up by {self.slots[j]}")
+                self.outcome = Outcome.PASS_INCOMPLETE
+                self._end_play("incomplete")
+                return
+        if not in_reach:
+            self.outcome = Outcome.PASS_INCOMPLETE
+            self.event(f"Incomplete, {d_r:.1f} yards from {self.slots[r]}")
+            self._end_play("incomplete")
+            return
+        p = 0.92 - 0.2 * (d_r / reach_r) ** 2
+        p *= (self.skill(r, Skill.HANDS) / 60) ** 0.3
+        contested = any(_dist(self.pos[j], self.pos[r]) < 1.3 for j in range(11, 22))
+        if contested:
+            p *= 0.88 * (self.skill(r, Skill.CONTESTED_CATCH) / 60) ** 0.3
+        if self.rng.random() < p:
+            self.event(
+                f"Caught by {self.slots[r]}" + (" in traffic" if contested else "")
+            )
+            self._start_run(r, intercepted=False)
+        else:
+            self.outcome = Outcome.PASS_INCOMPLETE
+            self.event(f"Dropped by {self.slots[r]}")
+            self._end_play("incomplete")
+
+    def _start_run(self, c: int, intercepted: bool) -> None:
+        self.carrier = c
+        self.phase = "run"
+        self.catch_x = float(self.pos[c][0])
+        self.outcome = Outcome.INTERCEPTION if intercepted else Outcome.PASS_COMPLETE
+        self.vel[c] *= 0.6
+        for r in list(self.engaged):
+            b = self.engaged.pop(r)
+            self.body[r] = self.body[b] = Body.RUNNING
+        self._check_carrier_end()
+
+    def _tackle_probability(self, tackler: int, carrier: int) -> float:
+        elusive = 0.5 * (
+            self.skill(carrier, Skill.ELUSIVENESS)
+            + self.skill(carrier, Skill.POWER_RUNNING)
+        )
+        x = 2.4 + (self.skill(tackler, Skill.TACKLING) - elusive) / 20
+        mom_t = self.mass[tackler] * math.hypot(*self.vel[tackler])
+        mom_c = self.mass[carrier] * math.hypot(*self.vel[carrier])
+        x += 0.6 * (mom_t - mom_c) / (mom_c + mom_t + 800)
+        helpers = sum(
+            1
+            for j in self.teammates(tackler)
+            if j != tackler
+            and self.body[j] == Body.RUNNING
+            and _dist(self.pos[j], self.pos[carrier]) < 1.6
+        )
+        x += 0.6 * helpers
+        return 1 / (1 + math.exp(-x))
+
+    def _run_contests(self) -> None:
+        c = self.carrier
+        if self.tackled_at is not None:
+            if self.t >= self.tackled_at + 0.35:
+                self.body[c] = Body.DOWN
+                self._end_play("tackle")
+            return
+        if self._check_carrier_end():
+            return
+        # Downfield blocks.
+        for i in self.teammates(c):
+            if i == c or i in self.run_blocks or self.body[i] != Body.RUNNING:
+                continue
+            for j in self.opponents(c):
+                if self.body[j] != Body.RUNNING:
+                    continue
+                if _dist(self.pos[i], self.pos[j]) < 0.95:
+                    until = self.t + self.rng.uniform(0.4, 1.3)
+                    self.run_blocks[i] = (j, until)
+                    self.run_blocks[j] = (i, until)
+                    self.body[i] = self.body[j] = Body.ENGAGED
+                    break
+        for i in list(self.run_blocks):
+            if self.t >= self.run_blocks[i][1]:
+                del self.run_blocks[i]
+                if self.body[i] == Body.ENGAGED:
+                    self.body[i] = Body.RUNNING
+        # Tackles.
+        for j in self.opponents(c):
+            if self.body[j] != Body.RUNNING:
+                continue
+            if self.t - self.last_tackle_try[j] < 0.7:
+                continue
+            if _dist(self.pos[j], self.pos[c]) > TACKLE_REACH:
+                continue
+            self.last_tackle_try[j] = self.t
+            if self.rng.random() < self._tackle_probability(j, c):
+                self.tackled_at = self.t
+                self.body[c] = Body.TACKLING
+                self.body[j] = Body.TACKLING
+                self.vel[c] *= 0.45
+                self.event(f"Tackled by {self.slots[j]}")
+                self._fumble_check(j, c)
+                return
+            self.body[j] = Body.STUMBLING
+            self.body_until[j] = self.t + 0.8
+            self.vel[c] *= 0.75
+            self.event(f"{self.slots[c]} breaks a tackle by {self.slots[j]}")
+
+    def _fumble_check(self, tackler: int, carrier: int) -> None:
+        force = self.mass[tackler] * math.hypot(*self.vel[tackler]) / 1500
+        p = (
+            0.006
+            * (0.5 + force)
+            * (60 / max(self.skill(carrier, Skill.BALL_SECURITY), 1))
+        )
+        if self.rng.random() < p:
+            lost = self.rng.random() < 0.5
+            self.event(
+                "Fumble! " + ("Recovered by the defense" if lost else "Recovered")
+            )
+            if lost and self.outcome == Outcome.PASS_COMPLETE:
+                self.fumble = True
+
+    def _check_carrier_end(self) -> bool:
+        c = self.carrier
+        x, y = self.pos[c]
+        if self.team[c] == OFFENSE and x >= self.yards_to_goal:
+            self.event("Touchdown")
+            self._end_play("touchdown")
+            return True
+        if self.team[c] == DEFENSE and x <= -self.ball_on:
+            self.event("Returned for a touchdown")
+            self._end_play("touchdown")
+            return True
+        if abs(y) >= SIDELINE:
+            self.out_of_bounds = True
+            self.event("Out of bounds")
+            self._end_play("out of bounds")
+            return True
+        return False
+
+    def _end_play(self, why: str) -> None:
+        self.phase = "dead"
+        self.end_reason = why
+        if self.outcome is None:
+            self.outcome = (
+                Outcome.PASS_INCOMPLETE if self.carrier == -1 else (Outcome.SACK)
+            )
+
+    # ------------------------------------------------------------ record
+
+    def _record(self) -> None:
+        if self.phase in ("air",) and self.ball:
+            ball = self.ball.position(self.t)
+            carrier = -1
+        elif self.phase == "dead" and self.carrier == -1 and self.ball:
+            ball = self.ball.position(self.ball.arrive_t)
+            carrier = -1
+        else:
+            c = self.carrier if self.carrier >= 0 else self.qb
+            ball = (float(self.pos[c][0]), float(self.pos[c][1]), 1.1)
+            carrier = c
+        self.replay.frames.append(
+            Frame(
+                t=round(self.t, 2),
+                positions=[round(float(v), 2) for v in self.pos.ravel()],
+                bodies=[int(b) for b in self.body],
+                ball=(round(ball[0], 2), round(ball[1], 2), round(ball[2], 2)),
+                carrier=carrier,
+            )
+        )
+
+    def _result(self) -> PlayResult:
+        self.replay.events = self.events
+        t = round(self.t, 1)
+        o = self.outcome
+        if o == Outcome.SACK:
+            yards = math.floor(self.pos[self.qb][0])
+            yards = max(yards, -self.ball_on)
+            result = PlayResult(Outcome.SACK, yards=min(yards, 0), play_time=t)
+        elif o == Outcome.PASS_COMPLETE:
+            end_x = float(self.pos[self.carrier][0])
+            yards = min(round(end_x), self.yards_to_goal)
+            if self.end_reason == "touchdown":
+                yards = self.yards_to_goal
+            yards = max(yards, -self.ball_on)
+            if self.fumble:
+                result = PlayResult(Outcome.FUMBLE_LOST, yards=yards, play_time=t)
+            else:
+                result = PlayResult(
+                    Outcome.PASS_COMPLETE,
+                    yards=yards,
+                    play_time=t,
+                    out_of_bounds=self.out_of_bounds,
+                )
+        elif o == Outcome.INTERCEPTION:
+            catch = round(self.catch_x)
+            end_x = float(self.pos[self.carrier][0])
+            returned = round(self.catch_x - end_x)
+            if self.end_reason == "touchdown":
+                returned = catch + self.ball_on
+            result = PlayResult(
+                Outcome.INTERCEPTION,
+                yards=max(catch, -self.ball_on + 1),
+                return_yards=max(returned, 0),
+                play_time=t,
+            )
+        else:
+            result = PlayResult(Outcome.PASS_INCOMPLETE, play_time=t)
+        self.replay.summary = f"{result.outcome.value}, {result.yards} yards"
+        return PlayResult(
+            outcome=result.outcome,
+            yards=result.yards,
+            play_time=result.play_time,
+            out_of_bounds=result.out_of_bounds,
+            return_yards=result.return_yards,
+            replay=self.replay,
+        )

@@ -1,0 +1,159 @@
+import json
+
+import numpy as np
+import pytest
+
+from src.engine.engine import DT, PassPlaySim
+from src.engine.players import (
+    DEFENSE_SLOTS,
+    OFFENSE_SLOTS,
+    Skill,
+    identical_lineup,
+    identical_player,
+)
+from src.engine.plays import (
+    COVERAGES,
+    COVERAGES_BY_NAME,
+    PASS_PLAYS,
+    PASS_PLAYS_BY_NAME,
+)
+from src.engine.replay import Body
+from src.engine.resolver import PassOnlyCoach, PlayEngineResolver
+from src.game.boxscore import box_score
+from src.game.calls import Outcome
+from src.game.events import EventKind
+from src.game.game import Game
+from src.game.simple_coach import SimpleCoach
+from src.game.state import Phase
+
+OFFENSE = identical_lineup(OFFENSE_SLOTS)
+DEFENSE = identical_lineup(DEFENSE_SLOTS)
+
+
+def run(play="Slant-Flat", coverage="Cover 3", ball_on=25, seed=0):
+    sim = PassPlaySim(
+        PASS_PLAYS_BY_NAME[play],
+        COVERAGES_BY_NAME[coverage],
+        OFFENSE,
+        DEFENSE,
+        ball_on,
+        np.random.default_rng(seed),
+    )
+    result, replay = sim.run()
+    return sim, result, replay
+
+
+def test_every_play_runs_against_every_coverage():
+    for play in PASS_PLAYS:
+        for coverage in COVERAGES:
+            _, result, replay = run(play.name, coverage.name)
+            assert result.outcome in {
+                Outcome.PASS_COMPLETE,
+                Outcome.PASS_INCOMPLETE,
+                Outcome.SACK,
+                Outcome.INTERCEPTION,
+                Outcome.FUMBLE_LOST,
+            }
+            assert 0 < result.play_time <= 14.0
+            assert replay.frames[-1].t == pytest.approx(result.play_time, abs=0.06)
+
+
+def test_a_play_is_deterministic_for_a_seed():
+    a = run(seed=11)[2].to_dict()
+    b = run(seed=11)[2].to_dict()
+    assert a == b
+
+
+def test_replay_has_every_player_every_tick_and_serializes():
+    sim, result, replay = run(seed=3)
+    assert len(replay.players) == 22
+    assert sum(p["team"] == 0 for p in replay.players) == 11
+    times = [f.t for f in replay.frames]
+    assert times[0] == 0 and all(
+        b - a == pytest.approx(DT) for a, b in zip(times, times[1:])
+    )
+    for f in replay.frames:
+        assert len(f.positions) == 44 and len(f.bodies) == 22
+    text = json.dumps(replay.to_dict())
+    assert '"frames"' in text and replay.events[0][1] == "Snap"
+
+
+def test_players_never_overlap_much():
+    _, _, replay = run(seed=5)
+    for f in replay.frames[::5]:
+        pos = np.array(f.positions).reshape(22, 2)
+        d = np.hypot(*(pos[:, None, :] - pos[None, :, :]).transpose(2, 0, 1))
+        np.fill_diagonal(d, 9)
+        # Bodies in contact by design: blocks, wraps, and the ball carrier.
+        upright = [
+            i for i in range(22) if f.bodies[i] == Body.RUNNING and i != f.carrier
+        ]
+        assert d[np.ix_(upright, upright)].min() > 0.3
+
+
+def test_nobody_outruns_their_top_speed():
+    sim, _, replay = run(play="Four Verticals", seed=2)
+    top = sim.top_speed.max()
+    frames = replay.frames
+    for a, b in zip(frames, frames[1:]):
+        pa = np.array(a.positions).reshape(22, 2)
+        pb = np.array(b.positions).reshape(22, 2)
+        speeds = np.hypot(*(pb - pa).T) / DT
+        # Allow for bodies being pushed apart in a collision.
+        assert speeds.max() < top * 1.6
+
+
+def test_completion_yards_match_where_the_carrier_ended():
+    for seed in range(30):
+        sim, result, replay = run(seed=seed)
+        if result.outcome == Outcome.PASS_COMPLETE:
+            end_x = replay.frames[-1].positions[2 * sim.carrier]
+            assert abs(result.yards - end_x) <= 1.0 or result.yards == 75
+            return
+    pytest.fail("no completion in 30 plays")
+
+
+def test_touchdowns_cap_at_the_goal_line():
+    for seed in range(40):
+        _, result, _ = run(play="Slant-Flat", coverage="Cover 2", ball_on=92, seed=seed)
+        if result.outcome == Outcome.PASS_COMPLETE:
+            assert result.yards <= 8
+
+
+def test_better_pass_rush_gets_more_sacks():
+    def sack_rate(rush):
+        defense = identical_lineup(DEFENSE_SLOTS)
+        for slot in ("DE_L", "DT_L", "DT_R", "DE_R"):
+            defense.players[slot].skills[Skill.PASS_RUSH] = rush
+        rng = np.random.default_rng(7)
+        sacks = 0
+        for k in range(150):
+            sim = PassPlaySim(
+                PASS_PLAYS[k % 5], COVERAGES[k % 3], OFFENSE, defense, 25, rng
+            )
+            sacks += sim.run()[0].outcome == Outcome.SACK
+        return sacks
+
+    assert sack_rate(95) > sack_rate(25)
+
+
+def test_heavier_players_are_slower():
+    assert identical_player("OL", 70).top_speed < identical_player("CB", 20).top_speed
+
+
+def test_a_full_game_of_pass_plays_runs_end_to_end():
+    resolver = PlayEngineResolver(seed=1)
+    game = Game(
+        (PassOnlyCoach(SimpleCoach(1)), PassOnlyCoach(SimpleCoach(2))),
+        resolver,
+        seed=1,
+    ).play()
+    assert game.state.phase == Phase.OVER
+    plays = [e for e in game.events if e.kind == EventKind.PLAY]
+    replayed = [e for e in plays if e.replay is not None]
+    assert resolver.plays_run == len(replayed) > 80
+    assert all(e.play_type == "pass" for e in replayed)
+    # No runs were called from scrimmage.
+    assert not any(e.play_type == "run" for e in plays)
+    box = box_score(game.events, game.time_of_possession)
+    assert [t.points for t in box] == game.state.score
