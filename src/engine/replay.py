@@ -45,6 +45,8 @@ class Replay:
     # defense's front, the packages on the field.
     personnel: str = ""
     front: str = ""
+    # Players hurt on the play (the game layer fills this in).
+    injuries: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -68,6 +70,7 @@ class Replay:
             "conditions": self.conditions,
             "personnel": self.personnel,
             "front": self.front,
+            "injuries": self.injuries,
         }
 
 

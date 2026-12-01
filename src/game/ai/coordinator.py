@@ -30,7 +30,7 @@ from src.game.calls import OffenseCall, PlayType, Tempo
 from src.game.events import EventKind
 from src.game.game import Game
 from src.game.simple_coach import SimpleCoach
-from src.game.state import GameState
+from src.game.state import ClockStatus, GameState
 
 Play = PassPlay | RunPlay
 
@@ -153,6 +153,7 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
         self.by_name = {p.name: p for p in (*self.runs, *self.passes)}
         self._keep = ""  # personnel to stay in this snap (no-huddle)
         self._trap = False  # going no-huddle to keep a light front on the field
+        self._strict = False  # no personnel change at all this snap
         self._setup_defense()
 
     # ------------------------------------------------------------ learning
@@ -236,7 +237,7 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
             kept = {
                 n: w * (1.0 if self.by_name[n].form.personnel == self._keep else NO_SUB)
                 for n, w in out.items()
-                if not self._trap or self.by_name[n].form.personnel == self._keep
+                if not self._strict or self.by_name[n].form.personnel == self._keep
             }
             out = kept or out
         return out
@@ -249,7 +250,7 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
         defense sub too. And when the defense is in a front too light for
         our personnel, an aggressive coach goes no-huddle without subbing,
         keeping it there, and runs at it."""
-        self._keep, self._trap = "", False
+        self._keep, self._trap, self._strict = "", False, False
         last = game.last_snap(team) if hasattr(game, "last_snap") else None
         if last is None or not last.personnel:
             return
@@ -266,12 +267,15 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
             self._trap = bool(self.rng.random() < rate)
         if hurrying or self._trap:
             self._keep = last.personnel
+        # Late with the clock running, a sub's wait can run the clock out.
+        running = s.clock_status != ClockStatus.STOPPED
+        self._strict = self._trap or (hurrying and running and s.clock <= 30)
 
     def offense_call(self, game: Game, team: int) -> OffenseCall:
         self._plan_tempo(game, team)
         call = super().offense_call(game, team)
         trapped = self._trap and call.play_type in (PlayType.RUN, PlayType.PASS)
-        self._keep, self._trap = "", False
+        self._keep, self._trap, self._strict = "", False, False
         if trapped:
             call = dataclasses.replace(call, tempo=Tempo.HURRY)
         play = self.by_name.get(call.play_name)

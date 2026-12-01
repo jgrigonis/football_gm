@@ -209,6 +209,8 @@ class Game:
         live = e.kind == EventKind.PLAY and e.team == team and e.down > 0
         if not live or e.turnover or e.points or not e.front:
             return None
+        if getattr(e.replay, "injuries", None):
+            return None  # the injury stoppage lets both sides sub
         return e
 
     def _subbed(self, offense: OffenseCall) -> bool:
@@ -853,6 +855,9 @@ class Game:
                 f" Penalty on {self.abbrevs[pen_team]}: {penalty.name}, "
                 f"{penalty.yards} yards, {verdict}."
             )
+        for inj in getattr(result.replay, "injuries", None) or ():
+            who = f"{self.abbrevs[inj['team']]} #{inj['number']} {inj['name']}"
+            text += f" Injury: {who} ({inj['part']}), {inj['status']}."
         if before.phase == Phase.TRY:
             label = "Two-point try:" if call.play_type == PlayType.TWO_POINT else ""
             text = f"{label} {text}".strip()

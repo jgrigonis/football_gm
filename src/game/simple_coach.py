@@ -75,7 +75,10 @@ class SimpleCoach:
             return OffenseCall(PlayType.KNEEL, Tempo.MILK)
 
         lead = s.lead(team)
-        last_chance = s.clock <= 8 and s.clock_status == ClockStatus.STOPPED
+        # The last snap that's sure to leave time for the kick: with no
+        # timeout left, an in-bounds catch would run the clock out.
+        window = 8 if s.timeouts[team] else 15
+        last_chance = s.clock <= window and s.clock_status == ClockStatus.STOPPED
         needs_points = (s.quarter == 4 or s.in_overtime) and lead <= 0
         if self.in_fg_range(game) and (
             (s.quarter == 2 and last_chance)
