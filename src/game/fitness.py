@@ -142,6 +142,7 @@ class Fitness:
         self.resting: set[int] = set()
         self.last_on: set[int] = set()
         self.last_play_time = 0.0
+        self.last_load: dict[int, tuple[float, float]] = {}
         self._seen_events = 0
         self._quarter = 1
 
@@ -236,19 +237,11 @@ class Fitness:
             if f.carrier >= 0:
                 carried[f.carrier] = True
         play_time = replay.frames[-1].t
-        heat = 1.0 + HEAT_PER_DEGREE * max(0.0, temperature - HEAT_START)
-        hurt = []
-        self.last_on = set()
+        load = {}
         for i, row in enumerate(rows):
             pid = row.get("id")
             if not pid or pid not in self.players:
                 continue
-            self.last_on.add(pid)
-            p = self.players[pid]
-            stamina = 1.4 - 0.0067 * p.skill(Skill.STAMINA)
-            effort = EFFORT.get(self.role[pid], 0.03) * (0.5 + play_time / 10)
-            cost = (effort + PER_YARD * float(ran[i])) * stamina * heat
-            self.fatigue[pid] = min(1.0, self.fatigue[pid] + cost)
             contact = (
                 0.3
                 + 0.25 * float(engaged[i])
@@ -256,6 +249,42 @@ class Fitness:
                 + 0.8 * bool(down[i])
                 + 0.5 * bool(carried[i])
             )
+            load[pid] = (float(ran[i]), contact)
+        return self._charge(load, play_time, temperature, game_time, returned_kick)
+
+    def after_fast_play(
+        self,
+        on_field: list[int],
+        loads: dict[str, tuple[float, float]],
+        play_time: float,
+        temperature: float,
+        game_time: tuple[int, float],
+        returned_kick: bool = False,
+    ) -> list[Injury]:
+        """The fast engine's snap, which moves nobody: each man is charged
+        what his position averages on that kind of play in the play engine
+        (``loads``: role -> yards run per second of play, contact)."""
+        for inj in self.injuries.values():
+            if inj.snaps_out > 0:
+                inj.snaps_out -= 1
+        load = {}
+        for pid in on_field:
+            per_second, contact = loads.get(self.role.get(pid, ""), (2.0, 0.6))
+            load[pid] = (per_second * play_time, contact)
+        return self._charge(load, play_time, temperature, game_time, returned_kick)
+
+    def _charge(self, load, play_time, temperature, game_time, returned_kick):
+        heat = 1.0 + HEAT_PER_DEGREE * max(0.0, temperature - HEAT_START)
+        hurt = []
+        self.last_on = set()
+        self.last_load = load
+        for pid, (ran, contact) in load.items():
+            self.last_on.add(pid)
+            p = self.players[pid]
+            stamina = 1.4 - 0.0067 * p.skill(Skill.STAMINA)
+            effort = EFFORT.get(self.role[pid], 0.03) * (0.5 + play_time / 10)
+            cost = (effort + PER_YARD * ran) * stamina * heat
+            self.fatigue[pid] = min(1.0, self.fatigue[pid] + cost)
             risk = INJURY_RATE * contact * (1.6 - p.skill(Skill.DURABILITY) / 100)
             risk *= 1.0 + 2.0 * self.fatigue[pid]
             if returned_kick:

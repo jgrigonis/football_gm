@@ -54,16 +54,29 @@ class PlayEngineResolver:
         # Legs and health: who's tired, resting or hurt.
         self.fitness = Fitness(self.rosters, np.random.default_rng(seeds[2]))
         self.plays_run = 0
+        # The last snap's setup (play, call, lineups, weather), for the
+        # harvest that fits the fast engine.
+        self.last: dict = {}
 
     def resolve(self, game, offense: OffenseCall, defense: DefenseCall) -> PlayResult:
-        s = game.state
-        kind = offense.play_type
+        conditions, locked = self._before(game, offense)
+        return self._run(game, offense, defense, conditions, locked)
+
+    def _before(self, game, offense: OffenseCall):
+        """The snap's weather and the rest everyone got since the last one."""
         # The day's weather; a bare game state (as in some tests) is calm.
         weather = getattr(game, "conditions", None)
         conditions = weather(self.rng) if weather else CALM
         locked = getattr(game, "locked_front", "")
         self.fitness.before_snap(game, offense.tempo.value, locked=bool(locked))
+        return conditions, locked
+
+    def _run(self, game, offense, defense, conditions, locked) -> PlayResult:
+        """Play the snap out in the play engine."""
+        s = game.state
+        kind = offense.play_type
         kick = self._kick(game, kind, offense.play_name)
+        self.last = {"conditions": conditions, "kick": kick}
         if kick is not None:
             kick.conditions = conditions
             result, _ = kick.run()
@@ -91,6 +104,12 @@ class PlayEngineResolver:
             ball_on,
             self.rng,
         )
+        self.last |= {
+            "play": play,
+            "call": call,
+            "offense": args[1],
+            "defense": args[2],
+        }
         mirror = bool(self.rng.integers(2))
         if clock_play:
             sim = ClockPlaySim(kind.value, *args, mirror=mirror)
@@ -98,6 +117,7 @@ class PlayEngineResolver:
             sim_class = RunPlaySim if isinstance(play, RunPlay) else PassPlaySim
             sim = sim_class(play, *args, mirror=mirror)
         sim.conditions = conditions
+        self.last["sim"] = sim
         flags = scrimmage and not clock_play  # tries and clock plays: no flags yet
         pre = pre_snap_foul(sim, offense.tempo.value, self.rng) if flags else None
         if pre is not None:

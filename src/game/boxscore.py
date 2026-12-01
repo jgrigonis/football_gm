@@ -189,8 +189,8 @@ def injury_report(events: list[Event]) -> list[dict]:
     """Everyone hurt in the game, in order, with when it happened."""
     out = []
     for e in events:
-        if e.kind != EventKind.PLAY or e.replay is None:
+        if e.kind != EventKind.PLAY:
             continue
-        for inj in e.replay.injuries:
+        for inj in e.injuries:
             out.append({**inj, "quarter": e.quarter, "clock": clock_text(e.clock)})
     return out

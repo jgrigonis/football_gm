@@ -50,6 +50,7 @@ class Event:
     # (RBs then TEs) and the defense's front.
     personnel: str = ""
     front: str = ""
+    injuries: list = field(default_factory=list)  # Injury.to_dict() of anyone hurt
     # Score after the event.
     score: tuple[int, int] = (0, 0)
     # The play engine's replay of this play, when it ran one.

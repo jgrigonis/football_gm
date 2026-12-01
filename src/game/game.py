@@ -209,7 +209,7 @@ class Game:
         live = e.kind == EventKind.PLAY and e.team == team and e.down > 0
         if not live or e.turnover or e.points or not e.front:
             return None
-        if getattr(e.replay, "injuries", None):
+        if e.injuries:
             return None  # the injury stoppage lets both sides sub
         return e
 
@@ -877,7 +877,10 @@ class Game:
                 f" Penalty on {self.abbrevs[pen_team]}: {penalty.name}{who}, "
                 f"{penalty.yards} yards, {verdict}."
             )
-        for inj in getattr(result.replay, "injuries", None) or ():
+        injuries = list(result.injuries) or list(
+            getattr(result.replay, "injuries", None) or ()
+        )
+        for inj in injuries:
             who = f"{self.abbrevs[inj['team']]} #{inj['number']} {inj['name']}"
             text += f" Injury: {who} ({inj['part']}), {inj['status']}."
         if before.phase == Phase.TRY:
@@ -911,8 +914,9 @@ class Game:
                 penalty_yards=penalty.yards if penalty else 0,
                 penalty_accepted=accepted,
                 penalty_add_on=bool(penalty and penalty.add_on),
-                personnel=getattr(result.replay, "personnel", ""),
-                front=getattr(result.replay, "front", ""),
+                personnel=result.personnel or getattr(result.replay, "personnel", ""),
+                front=result.front or getattr(result.replay, "front", ""),
+                injuries=injuries,
                 score=(s.score[0], s.score[1]),
                 replay=result.replay,
             )
