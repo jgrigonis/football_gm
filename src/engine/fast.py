@@ -25,6 +25,7 @@ that kind of play in the play engine, on average.
 """
 
 import dataclasses
+from collections.abc import Callable
 import functools
 import os
 
@@ -485,3 +486,24 @@ class FastResolver(PlayEngineResolver):
         return dataclasses.replace(
             result, injuries=tuple(inj.to_dict() for inj in hurt), **(extra or {})
         )
+
+
+class ModalResolver(FastResolver):
+    """The play engine for the snaps someone is watching, the fast engine for
+    the rest: a person's own calls play out in full, the AI's drives in
+    between go by quickly."""
+
+    def __init__(
+        self,
+        seed: int = 0,
+        rosters: tuple[Roster, Roster] | None = None,
+        watched: Callable[[object], bool] = lambda game: False,
+    ):
+        super().__init__(seed, rosters)
+        self.watched = watched
+
+    def resolve(self, game, offense, defense) -> PlayResult:
+        if not self.watched(game):
+            return super().resolve(game, offense, defense)
+        conditions, locked = self._before(game, offense)
+        return self._run(game, offense, defense, conditions, locked)

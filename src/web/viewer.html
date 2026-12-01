@@ -70,6 +70,34 @@ button[aria-pressed=true]{background:var(--gold);color:#1b1404;border-color:var(
 #load small{display:block;font:500 15px Barlow,sans-serif;color:var(--quiet);margin-top:6px}
 @media(max-width:760px){.dock{top:calc(60px + env(safe-area-inset-top,0px));width:calc(100% - 32px)}#banner{top:calc(190px + env(safe-area-inset-top,0px))}#drawer{top:auto;height:52%;bottom:calc(10px + env(safe-area-inset-bottom,0px));width:calc(100% - 32px)}}
 @media(max-width:600px){.bug{font-size:15px}.bug .tm{padding:5px 8px}.bug .tm b{font-size:18px}.bug .clk{padding:5px 8px;gap:6px}button{padding:0 7px;font-size:12.5px}#banner .big{font-size:21px}#caption{font-size:14px}#caption .pc{display:none}}
+/* Coach mode: the call sheet docked at the bottom, a setup card before kickoff */
+#call{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom,0px));width:min(940px,calc(100% - 32px));max-height:min(60vh,560px);display:flex;flex-direction:column;overflow:hidden;border-top:3px solid var(--gold)}
+#call header{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;padding:8px 14px;border-bottom:1px solid var(--line)}
+#call header .k{font:800 20px 'Barlow Condensed',sans-serif}
+#call header .s{font:600 17px 'Barlow Condensed',sans-serif;color:var(--quiet);font-variant-numeric:tabular-nums}
+#call header .trig{font:700 13px Barlow,sans-serif;color:#1b1404;background:var(--gold);border-radius:999px;padding:1px 9px}
+#call .note{padding:6px 14px 0;color:var(--quiet);font-size:14px}
+#call .recent{margin:6px 14px 0;padding:6px 10px;border:1px solid var(--line);border-radius:8px;max-height:92px;overflow-y:auto;font-size:13px;color:var(--quiet)}
+#call .recent div+div{margin-top:2px}
+#call .body{overflow-y:auto;padding:4px 14px 10px}
+#call h4{margin:8px 0 4px;font:800 14px 'Barlow Condensed',sans-serif;color:var(--gold);letter-spacing:.04em;text-transform:uppercase}
+#call .opts{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:6px}
+.opt{height:auto;min-height:44px;padding:5px 10px;text-align:left;white-space:normal;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:1px;font-size:14px}
+.opt small{color:var(--quiet);font-weight:500;font-size:12px}
+.opt.hint{border-color:var(--gold);box-shadow:inset 0 0 0 1px var(--gold)}
+.opt.hint b::after{content:" AI";font:800 11px Barlow,sans-serif;color:var(--gold);vertical-align:1px}
+#call footer{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 14px;border-top:1px solid var(--line)}
+#call footer .lbl{color:var(--quiet);font-size:13px;margin-right:2px}
+#call .go{background:var(--gold);color:#1b1404;border-color:var(--gold)}
+#skip{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(60px + env(safe-area-inset-bottom,0px))}
+#setup{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);padding:16px;overflow-y:auto}
+#setup .card{width:min(460px,100%);padding:18px 20px;display:flex;flex-direction:column;gap:12px}
+#setup h1{margin:0;font:800 30px 'Barlow Condensed',sans-serif}
+#setup p{margin:0;color:var(--quiet);font-size:14px}
+#setup .grp{display:flex;flex-wrap:wrap;gap:6px}
+#setup .grp button{flex:1 1 0;height:auto;min-height:40px;white-space:normal;padding:6px 8px}
+#setup label{display:flex;gap:8px;align-items:center;font-size:14px}
+@media(max-width:600px){#call{max-height:66vh}#call .opts{grid-template-columns:repeat(2,minmax(0,1fr))}#call header .k{font-size:18px}}
 </style>
 
 <div id="stage"></div>
@@ -110,6 +138,22 @@ button[aria-pressed=true]{background:var(--gold);color:#1b1404;border-color:var(
 </aside>
 <div id="load">Simming a game<small>Every play runs in the play engine, so this takes a few seconds.</small></div>
 
+<section id="call" class="glass" hidden aria-label="Your call" aria-live="polite"></section>
+<button id="skip" class="glass" hidden>Skip to your call</button>
+<div id="setup" hidden>
+  <div class="card glass">
+    <h1>Coach a game</h1>
+    <p>You call the plays for one club; the AI coaches the other. The AI's pick for every call is marked, so you can always go with it.</p>
+    <div><p>Your club</p><div class="grp" id="suTeam"></div></div>
+    <div><p>How much do you call?</p><div class="grp" id="suMode">
+      <button data-v="coach" title="You call every snap">Every snap</button>
+      <button data-v="key_moments" title="The AI calls until 4th downs, the red zone, two-minute drills, overtime or a one-score 4th quarter">Key moments</button>
+      <button data-v="sim" title="The AI calls everything; you watch the result">Sim it</button>
+    </div></div>
+    <label><input type="checkbox" id="suLine" checked> Audibles and coverage checks at the line</label>
+    <button id="suGo" class="go" style="height:44px;font-size:16px">Kick off</button>
+  </div>
+</div>
 <!-- FOOTBALL_DATA -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -130,8 +174,11 @@ const EMBED = window.FOOTBALL_DATA || null;
 let EMBED_LOADED = null; // a baked game fetched from a file beside the page
 let GAME = null, gameId = null;
 const replayCache = new Map();
+const COACH = !!window.FOOTBALL_COACH;
+const API = () => COACH ? '/api/coach' : '/api/games';
 async function loadGame() {
   if (EMBED) return EMBED;
+  if (COACH) return startCoach();
   if (window.FOOTBALL_DATA_URL) {
     const r = await fetch(window.FOOTBALL_DATA_URL);
     if (!r.ok) throw new Error(`no game data (${r.status})`);
@@ -154,7 +201,7 @@ async function getReplay(i) {
   const baked = EMBED || EMBED_LOADED;
   if (baked) return baked.replays[String(i)] || null;
   if (!replayCache.has(i)) {
-    const r = await fetch(`/api/games/${encodeURIComponent(gameId)}/plays/${i}/replay`);
+    const r = await fetch(`${API()}/${encodeURIComponent(gameId)}/plays/${i}/replay`);
     replayCache.set(i, r.ok ? await r.json() : null);
   }
   return replayCache.get(i);
@@ -585,7 +632,8 @@ async function loadPlay(i) {
   fdLine.position.z = Math.min(100, meta.ball_on + meta.distance); fdLine.visible = meta.down > 0 && meta.ball_on + meta.distance < 100;
   tNow = 0; playing = true; snapCam = true; endedAt = null;
   $('pc').textContent = R ? (R.coverage ? `${R.play} vs ${R.coverage}` : R.play) : (KICKS[meta.play_type] || meta.play_type);
-  $('ev').textContent = R ? '' : 'Kicks are not animated yet';
+  $('ev').textContent = R || COACH ? '' : 'Kicks are not animated yet';
+  C.live = false;
   $('bBig').textContent = meta.text;
   $('bSub').textContent = `${qtrText(meta.quarter)} ${clockText(meta.clock)} · ${abbr(offense)} ${sitText(meta)}`;
   document.querySelectorAll('.it').forEach(el => el.classList.toggle('on', Number(el.dataset.i) === i));
@@ -611,6 +659,7 @@ function hud() {
   $('time').textContent = tNow.toFixed(1) + 's';
   $('scrub').value = Math.round(tNow / dur() * 1000);
   $('play').innerHTML = playing ? '&#10074;&#10074;' : '&#9654;';
+  if (COACH && C.live) liveHud();
 }
 function resize() { const w = stage.clientWidth, h = stage.clientHeight; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
 const ro = new ResizeObserver(resize); ro.observe(stage); resize();
@@ -619,7 +668,8 @@ function frame(ms) {
   const dt = lastMs === null ? 0 : Math.min(0.05, (ms - lastMs) / 1000); lastMs = ms;
   if (!cur) return;
   if (playing) { tNow += dt * speed; if (tNow >= dur()) { tNow = dur(); playing = false; endedAt = ms; } }
-  if (auto && endedAt !== null && ms - endedAt > 1400) { endedAt = null; step(1); }
+  if (COACH) { if (endedAt !== null && ms - endedAt > 900) { endedAt = null; nextQueued(); } }
+  else if (auto && endedAt !== null && ms - endedAt > 1400) { endedAt = null; step(1); }
   const b = draw(tNow);
   const [pos, look, fov] = cams[cur.track ? cam : 'all22'](b, cur.meta.ball_on);
   const k = snapCam ? 1 : 1 - Math.exp(-dt * 4);
@@ -674,6 +724,200 @@ function buildList() {
   const wx = GAME.weather && GAME.weather.text ? ` · ${GAME.stadium ? GAME.stadium + ', ' : ''}${GAME.weather.text}` : '';
   $('final').textContent = `Final: ${t[0].abbrev} ${GAME.final[0]}, ${t[1].abbrev} ${GAME.final[1]}${wx}`;
 }
+
+/* ================= COACH MODE: call the plays for one club against the AI ================= */
+// The server runs the game and stops whenever it needs a call. Each poll
+// brings the plays since the last one: the person's own snaps are animated in
+// turn, the AI's in between are listed on the call sheet. Then the sheet asks.
+const C = { id: null, version: -1, snap: null, seen: 0, queue: [], drain: null, live: false, recent: [], answered: 0 };
+window.__coach = { version: -1, kind: null, done: false, answered: 0, final: null, error: '' };
+const MODE_TEXT = { coach: 'Every snap', key_moments: 'Key moments', sim: 'Sim it' };
+function pick(group, value) { group.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === String(value)))); }
+function startCoach() {
+  const q = new URLSearchParams(location.search);
+  const id = q.get('game');
+  if (id) { C.id = id; C.resumed = true; return firstView(); }
+  const opts = { team: Number(q.get('team') ?? 0) === 1 ? 1 : 0, mode: MODE_TEXT[q.get('mode')] ? q.get('mode') : 'coach' };
+  const teamG = $('suTeam'), modeG = $('suMode');
+  TEAMS_SETUP.forEach(([abbrev, name, color], t) => {
+    const b = document.createElement('button'); b.dataset.v = t; b.style.borderLeft = `5px solid ${color}`; b.textContent = `${name} (${abbrev})`;
+    b.addEventListener('click', () => { opts.team = t; pick(teamG, t); }); teamG.appendChild(b);
+  });
+  modeG.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { opts.mode = b.dataset.v; pick(modeG, b.dataset.v); }));
+  pick(teamG, opts.team); pick(modeG, opts.mode);
+  if (q.get('line') === '0') $('suLine').checked = false;
+  $('load').hidden = true; $('setup').hidden = false;
+  return new Promise((resolve, reject) => {
+    const go = async () => {
+      $('setup').hidden = true; $('load').hidden = false;
+      $('load').firstChild.textContent = 'Starting the game';
+      $('load').querySelector('small').textContent = 'The AI is warming up.';
+      try {
+        const seed = q.get('seed') ?? Math.floor(Math.random() * 100000);
+        const r = await fetch('/api/coach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ team: opts.team, mode: opts.mode, seed: Number(seed), at_the_line: $('suLine').checked }) });
+        if (!r.ok) throw new Error(`could not start (${r.status})`);
+        C.id = String((await r.json()).id); gameId = C.id;
+        q.set('game', C.id); history.replaceState(null, '', `?${q}`);
+        resolve(await firstView());
+      } catch (e) { reject(e); }
+    };
+    $('suGo').addEventListener('click', go, { once: true });
+    if (q.get('go')) go();
+  });
+}
+const TEAMS_SETUP = [['HAR', 'Harbor', '#0f6f80'], ['RDG', 'Ridge', '#b3202a']];
+async function poll(after, wait) {
+  const r = await fetch(`/api/coach/${encodeURIComponent(C.id)}?after=${after}&wait=${wait}`);
+  if (!r.ok) throw new Error(r.status === 404 ? 'this game has ended on the server' : `lost the game (${r.status})`);
+  return r.json();
+}
+async function firstView() {
+  gameId = C.id;
+  let s = await poll(-1, 20);
+  while (!s.prompt && !s.done) s = await poll(s.version, 20);
+  C.snap = s;
+  return s.game;
+}
+function take(s) {
+  C.snap = s; C.version = s.version; window.__coach.version = s.version;
+  GAME = s.game; buildList();
+  const fresh = C.resumed ? [] : GAME.plays.slice(C.seen); C.seen = GAME.plays.length; C.resumed = false;
+  for (const m of fresh) {
+    if (m.has_replay) C.queue.push(m.index);
+    else C.recent.push(`${clockText(m.clock)} ${abbr(m.team ?? 0)}: ${m.text}`);
+  }
+  C.recent = C.recent.slice(-30);
+}
+function nextQueued() {
+  if (C.queue.length) return loadPlay(C.queue.shift());
+  $('skip').hidden = true;
+  if (C.drain) { const d = C.drain; C.drain = null; d(); }
+}
+function watchNew() {
+  // Animate the person's new snaps, one after another; resolve when done.
+  if (!C.queue.length) { if (!cur && GAME.plays.length) loadPlay(GAME.plays.length - 1); return Promise.resolve(); }
+  return new Promise(resolve => { C.drain = resolve; $('skip').hidden = false; loadPlay(C.queue.shift()); });
+}
+$('skip').addEventListener('click', () => { C.queue = []; endedAt = null; nextQueued(); });
+async function coachLoop() {
+  try {
+    let s = C.snap;
+    for (;;) {
+      take(s);
+      await watchNew();
+      if (s.done) return showFinal(s);
+      const a = await ask(s.prompt);
+      const r = await fetch(`/api/coach/${encodeURIComponent(C.id)}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: s.version, ...a }) });
+      if (!r.ok && r.status !== 409) throw new Error(`the call didn't go in (${r.status})`);
+      C.answered++; window.__coach.answered = C.answered;
+      do s = await poll(s.version, 20); while (s.version === C.version);
+    }
+  } catch (err) {
+    window.__coach.error = String(err.message || err); window.__viewer.errors.push(window.__coach.error);
+    sheet('Lost the game', '', [], null, `Something went wrong: ${window.__coach.error}`);
+  }
+}
+const KIND_TEXT = { offense: 'Your call', defense: 'Defensive call', audible: 'At the line', shift: 'Coverage check', penalty: 'Penalty' };
+const GROUP_TEXT = { run: 'Runs', quick: 'Quick game', dropback: 'Dropback', play_action: 'Play action', screen: 'Screens', special: 'Special' };
+const TEMPOS = [['hurry', 'Hurry-up'], ['normal', 'Normal'], ['milk', 'Milk the clock']];
+function situation(i) {
+  if (!i || !i.phase) return '';
+  const on = i.phase === 'scrimmage' ? ` · ${ORD[i.down]} & ${i.ball_on + i.distance >= 100 ? 'Goal' : i.distance} at ${i.spot}` : ` · ${KICKS[{ kickoff: 'kickoff', try: 'pat_kick', safety_kick: 'safety_kick' }[i.phase]] || ''}`;
+  const t = GAME.teams;
+  return `${qtrText(i.quarter)} ${clockText(i.clock)} · ${t[0].abbrev} ${i.score[0]}, ${t[1].abbrev} ${i.score[1]}${on}`;
+}
+function noteFor(p) {
+  const i = p.info, them = abbr(1 - p.team);
+  if (p.kind === 'defense') return `${them} come out in ${i.personnel || '?'} personnel${i.tempo === 'hurry' ? ', hurrying' : ''}.${i.locked_front ? ` No time to sub: you stay in ${i.locked_front}.` : ''}`;
+  if (p.kind === 'audible') return `You called ${i.called}. ${them} show ${i.front}. Check to another play from the same formation?`;
+  if (p.kind === 'shift') return `${them} line up in ${i.formation} (${i.personnel} personnel). Rotate the coverage?`;
+  if (p.kind === 'penalty') return 'Flag on the play.';
+  return '';
+}
+function optionButton(o, hint, choose) {
+  const b = document.createElement('button'); b.className = 'opt' + (o.id === hint ? ' hint' : ''); b.dataset.id = o.id;
+  const name = document.createElement('b'); name.textContent = o.label; b.appendChild(name);
+  const sub = o.coverage ? `${o.coverage} · ${o.pressure}` : o.formation ? `${o.formation} · ${o.personnel}` : '';
+  if (sub) { const sm = document.createElement('small'); sm.textContent = sub; b.appendChild(sm); }
+  b.addEventListener('click', () => choose(o.id));
+  return b;
+}
+function sheet(kind, sit, groups, prompt, note, choose, extra) {
+  const el = $('call'); el.textContent = '';
+  const h = document.createElement('header');
+  const k = document.createElement('span'); k.className = 'k'; k.textContent = kind; h.appendChild(k);
+  const s = document.createElement('span'); s.className = 's'; s.textContent = sit; h.appendChild(s);
+  if (prompt && prompt.info.trigger) { const tg = document.createElement('span'); tg.className = 'trig'; tg.textContent = prompt.info.trigger; h.appendChild(tg); }
+  el.appendChild(h);
+  if (note) { const n = document.createElement('div'); n.className = 'note'; n.textContent = note; el.appendChild(n); }
+  if (prompt && (prompt.kind === 'offense' || prompt.kind === 'defense') && C.recent.length) {
+    const rc = document.createElement('div'); rc.className = 'recent'; rc.setAttribute('aria-label', 'Since your last call');
+    for (const t of C.recent) { const d = document.createElement('div'); d.textContent = t; rc.appendChild(d); }
+    el.appendChild(rc); rc.scrollTop = rc.scrollHeight; C.recent = [];
+  }
+  const body = document.createElement('div'); body.className = 'body';
+  for (const [title, opts] of groups) {
+    if (title) { const t = document.createElement('h4'); t.textContent = title; body.appendChild(t); }
+    const g = document.createElement('div'); g.className = 'opts';
+    for (const o of opts) g.appendChild(optionButton(o, prompt.hint, choose));
+    body.appendChild(g);
+  }
+  el.appendChild(body);
+  if (extra) el.appendChild(extra);
+  el.hidden = false; $('caption').hidden = true;
+}
+function ask(p) {
+  C.live = true;
+  window.__coach.kind = p.kind;
+  return new Promise(resolve => {
+    let tempo = p.hint_tempo || 'normal';
+    const done = choice => { $('call').hidden = true; $('caption').hidden = false; C.live = false; window.__coach.kind = null; removeEventListener('keydown', onKey); resolve(p.tempo ? { choice, tempo } : { choice }); };
+    const onKey = e => { if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); done(p.hint); } };
+    addEventListener('keydown', onKey);
+    const groups = [];
+    if (p.kind === 'offense' && p.tempo) {
+      for (const g of Object.keys(GROUP_TEXT)) { const o = p.options.filter(o => o.group === g); if (o.length) groups.push([GROUP_TEXT[g], o]); }
+    } else if (p.kind === 'defense') {
+      const fronts = [...new Set(p.options.map(o => o.front))];
+      for (const f of fronts) groups.push([f, p.options.filter(o => o.front === f)]);
+    } else groups.push(['', p.options]);
+    const foot = document.createElement('footer');
+    if (p.tempo) {
+      const l = document.createElement('span'); l.className = 'lbl'; l.textContent = 'Tempo'; foot.appendChild(l);
+      const tb = TEMPOS.map(([v, label]) => { const b = document.createElement('button'); b.textContent = label; b.dataset.tempo = v; b.addEventListener('click', () => { tempo = v; tb.forEach(x => x.setAttribute('aria-pressed', String(x === b))); }); foot.appendChild(b); return b; });
+      tb.forEach(x => x.setAttribute('aria-pressed', String(x.dataset.tempo === tempo)));
+    }
+    const sp = document.createElement('span'); sp.className = 'grow'; foot.appendChild(sp);
+    if (p.timeout) {
+      const left = p.info.timeouts ? p.info.timeouts[p.team] : '';
+      const b = document.createElement('button'); b.id = 'callTimeout'; b.textContent = `Timeout (${left} left)`; b.addEventListener('click', () => done('timeout')); foot.appendChild(b);
+    }
+    const hintOpt = p.options.find(o => o.id === p.hint);
+    const go = document.createElement('button'); go.className = 'go'; go.id = 'takeHint';
+    go.textContent = `AI's call: ${hintOpt ? hintOpt.label : p.hint}${p.tempo && p.hint_tempo && p.hint_tempo !== 'normal' ? `, ${p.hint_tempo === 'hurry' ? 'hurry-up' : 'milk the clock'}` : ''}`;
+    go.title = 'Enter';
+    go.addEventListener('click', () => { if (p.tempo) tempo = p.hint_tempo || tempo; done(p.hint); }); foot.appendChild(go);
+    sheet(KIND_TEXT[p.kind] || p.kind, situation(p.info), groups, p, noteFor(p), done, foot);
+  });
+}
+function liveHud() {
+  const st = C.snap && C.snap.state; if (!st) return;
+  $('sc0').textContent = st.score[0]; $('sc1').textContent = st.score[1];
+  document.querySelectorAll('.bug .tm').forEach((el, t) => el.classList.toggle('poss', t === st.possession));
+  $('qtr').textContent = qtrText(st.quarter); $('clock').textContent = st.clock_text;
+  $('dd').textContent = st.phase === 'scrimmage' ? ddText({ down: st.down, distance: st.distance, ball_on: st.ball_on }) : '';
+  $('banner').classList.remove('on');
+}
+function showFinal(s) {
+  const t = GAME.teams, f = GAME.final, me = s.team;
+  window.__coach.done = true; window.__coach.final = f;
+  const won = f[me] > f[1 - me], tied = f[0] === f[1];
+  const foot = document.createElement('footer');
+  const again = document.createElement('button'); again.className = 'go'; again.textContent = 'Coach another game';
+  again.addEventListener('click', () => { location.href = '/coach'; }); foot.appendChild(again);
+  const lst = document.createElement('button'); lst.textContent = 'Play list'; lst.addEventListener('click', toggleList); foot.appendChild(lst);
+  sheet(tied ? 'Tie game' : won ? 'You won' : 'You lost', `Final: ${t[0].abbrev} ${f[0]}, ${t[1].abbrev} ${f[1]}`, [], null, s.error ? `The game stopped early: ${s.error}` : '', null, foot);
+}
 const fromHash = () => { const m = /^#play-(\d+)$/.exec(location.hash); return m ? Number(m[1]) : null; };
 addEventListener('hashchange', () => { const i = fromHash(); if (i !== null && GAME.plays[i] && (!cur || cur.i !== i)) loadPlay(i); });
 
@@ -707,6 +951,7 @@ loadGame().then(g => {
   $('ab0').textContent = g.teams[0].abbrev; $('ab1').textContent = g.teams[1].abbrev;
   drawField(g.teams); makeKits(g.teams); buildList(); setWeather(g);
   $('load').hidden = true;
+  if (COACH) return coachLoop();
   const q = new URLSearchParams(location.search), camQ = q.get('cam'); if (camQ && cams[camQ]) setCam(camQ);
   const h = fromHash();
   return loadPlay(h !== null && g.plays[h] ? h : animated()[0] ?? 0).then(() => { const t = Number(q.get('t')); if (t) { tNow = t; playing = false; } });

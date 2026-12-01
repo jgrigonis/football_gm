@@ -179,6 +179,14 @@ class Game:
         if offense.play_type == PlayType.TWO_POINT and not self.rules.two_point_try:
             raise RuleError("this rule set has no two-point try")
 
+        self.offense_personnel = offense.personnel
+        self.locked_front = self._locked_front(offense)
+        before_runoff = getattr(self.coaches[s.defense], "before_runoff", None)
+        if before_runoff is not None:
+            # A coach that decides while the play clock runs (a person) may
+            # still call a timeout before the time comes off.
+            before_runoff(self, s.defense, offense)
+
         runoff = 0.0
         if s.phase == Phase.SCRIMMAGE and not s.untimed_down:
             runoff = self._between_play_seconds(offense.tempo)
@@ -193,6 +201,13 @@ class Game:
         self.offense_personnel = offense.personnel
         self.locked_front = self._locked_front(offense)
         defense = self.coaches[s.defense].defense_call(self, s.defense)
+        # At the line: the offense sees the front, the defense the formation.
+        audible = getattr(self.coaches[s.possession], "audible", None)
+        if audible is not None:
+            offense = audible(self, s.possession, offense, defense)
+        shift = getattr(self.coaches[s.defense], "shift", None)
+        if shift is not None:
+            defense = shift(self, s.defense, defense, offense)
         result = self.resolver.resolve(self, offense, defense)
         self.apply(offense, result, runoff)
         self.check_invariants()
