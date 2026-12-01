@@ -341,6 +341,22 @@ class Game:
             info = PlayInfo(text="No play.")
             self._enforce(state, penalty)
             accepted = True
+        elif penalty and penalty.add_on:
+            # A foul after the play: the play stands and the yards are added
+            # on from where it ended.
+            state = before.copy()
+            info = self._resolve(state, offense, result)
+            end = before.ball_on + result.yards
+            if 0 < end < 100:
+                if (
+                    state.possession != before.possession
+                    or state.phase != Phase.SCRIMMAGE
+                ):
+                    state = before.copy()  # short on 4th down: the foul saves it
+                    state.ball_on = end
+                    state.distance = before.ball_on + before.distance - end
+                self._enforce(state, penalty)
+                accepted = True
         else:
             state = before.copy()
             info = self._resolve(state, offense, result)
@@ -851,8 +867,9 @@ class Game:
         if penalty:
             pen_team = team if penalty.against == Side.OFFENSE else 1 - team
             verdict = "accepted" if accepted else "declined"
+            who = f" ({penalty.player})" if penalty.player else ""
             text += (
-                f" Penalty on {self.abbrevs[pen_team]}: {penalty.name}, "
+                f" Penalty on {self.abbrevs[pen_team]}: {penalty.name}{who}, "
                 f"{penalty.yards} yards, {verdict}."
             )
         for inj in getattr(result.replay, "injuries", None) or ():
@@ -888,6 +905,7 @@ class Game:
                 penalty_team=pen_team,
                 penalty_yards=penalty.yards if penalty else 0,
                 penalty_accepted=accepted,
+                penalty_add_on=bool(penalty and penalty.add_on),
                 personnel=getattr(result.replay, "personnel", ""),
                 front=getattr(result.replay, "front", ""),
                 score=(s.score[0], s.score[1]),
