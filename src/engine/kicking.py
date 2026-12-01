@@ -869,7 +869,7 @@ class PuntSim(KickPlaySim):
 
     PLAY_NAME = "Punt"
     HOLD = 1.1
-    TACKLE_BASE = 0.0  # a returner at full speed in space is hard to bring down
+    TACKLE_BASE = 0.4  # a returner at full speed in space is hard to bring down
     PIN_LINE = 9  # yards from the goal line a pooch punt aims for
 
     def __init__(

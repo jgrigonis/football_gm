@@ -11,7 +11,8 @@ The engine reads units as slot -> Player. Slot names are the engine's own:
 on the punt team "C" is the long snapper and the returner stands in "FS".
 
 Roster rules (actives, practice squad, moves) are front-office territory and
-come later. Until ratings arrive every player is rated 60.
+come later. ``stand_in_roster`` rates everyone 60; ``generated_roster``
+draws players from the position templates in ``ratings``.
 """
 
 from collections.abc import Iterable
@@ -107,6 +108,71 @@ def stand_in_roster(team: int, abbrev: str = "", seed: int = 0) -> Roster:
     roster = Roster(abbrev, players)
     roster.chart = DepthChart(roster, roles)
     return roster
+
+
+# Starters at each role in the base packages; the rest are backups.
+STARTERS = {
+    "QB": 1, "RB": 1, "FB": 1, "WR": 3, "TE": 1, "OL": 5, "DE": 2, "DT": 2,
+    "LB": 3, "CB": 3, "S": 2, "K": 1, "P": 1, "LS": 1,
+}  # fmt: skip
+BACKUP_TALENT = (-0.8, 0.8)  # a backup's talent: mean and spread
+
+
+def generated_roster(
+    team: int, abbrev: str = "", seed: int = 0, quality: float = 0.0
+) -> Roster:
+    """53 players drawn from the position templates. ``quality`` (in
+    standard deviations of talent) lifts or sinks the whole club. Each
+    position list is ordered by position rating, and the returners,
+    gunners and holder are picked from the backups who fit them best."""
+    from src.game.ratings import generate_player, position_rating
+
+    rng = np.random.default_rng([seed, team, 7])
+    roster = stand_in_roster(team, abbrev, seed)
+    roles = roster.chart.roles
+    players = []
+    for role in ROSTER_ORDER:
+        ids = roles[role]
+        for k, pid in enumerate(ids):
+            if k < STARTERS[role]:
+                z = quality + rng.normal()
+            else:
+                z = quality + BACKUP_TALENT[0] + BACKUP_TALENT[1] * rng.normal()
+            old = roster.by_id(pid)
+            p = generate_player(role, rng, z, old.number)
+            p.name, p.id = old.name, pid
+            players.append(p)
+    roster = Roster(abbrev, players)
+    chart = {
+        role: sorted(roles[role], key=lambda i: -position_rating(roster.by_id(i), role))
+        for role in ROSTER_ORDER
+    }
+    chart |= special_roles(roster, chart)
+    roster.chart = DepthChart(roster, chart)
+    return roster
+
+
+def special_roles(roster: Roster, chart: dict[str, list[int]]) -> dict:
+    """Returners, gunners and holder from the backups who suit them."""
+    from src.engine.players import Skill
+
+    def score(pid, *skills):
+        p = roster.by_id(pid)
+        return -sum(p.skill(s) for s in skills)
+
+    backs = chart["RB"][1:] + chart["WR"][3:] + chart["CB"][3:]
+    ret = (Skill.SPEED, Skill.ACCELERATION, Skill.ELUSIVENESS, Skill.VISION)
+    kr = sorted(backs, key=lambda i: score(i, *ret))[:2]
+    pr = sorted(backs, key=lambda i: score(i, *ret, Skill.HANDS, Skill.HANDS))[:1]
+    cover = chart["WR"][4:] + chart["CB"][3:] + chart["S"][2:]
+    gun = sorted(
+        (i for i in cover if i not in kr + pr),
+        key=lambda i: score(i, Skill.SPEED, Skill.ACCELERATION, Skill.TACKLING),
+    )[:2]
+    return {"KR": kr, "PR": pr, "GUN": gun, "HOLD": chart["P"][:1]}
+
+
+ROSTER_ORDER = tuple(role for _, role, _ in ROSTER_MAKEUP)
 
 
 # Which list each scrimmage slot draws from, in the order the slots claim

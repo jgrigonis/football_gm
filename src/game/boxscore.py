@@ -16,6 +16,7 @@ class TeamStats:
     pass_yards: int = 0
     sacks_taken: int = 0
     sack_yards: int = 0
+    pass_touchdowns: int = 0
     interceptions_thrown: int = 0
     fumbles_lost: int = 0
     punts: int = 0
@@ -38,8 +39,33 @@ class TeamStats:
         return self.rush_yards + self.net_pass_yards
 
     @property
+    def passer_rating(self) -> float:
+        return passer_rating(
+            self.pass_attempts,
+            self.completions,
+            self.pass_yards,
+            self.pass_touchdowns,
+            self.interceptions_thrown,
+        )
+
+    @property
     def turnovers(self) -> int:
         return self.interceptions_thrown + self.fumbles_lost
+
+
+def passer_rating(att: int, cmp: int, yards: int, td: int, ints: int) -> float:
+    """The NFL passer rating, 0 to 158.3."""
+    if not att:
+        return 0.0
+
+    def part(x: float) -> float:
+        return max(0.0, min(2.375, x))
+
+    a = part((cmp / att - 0.3) * 5)
+    b = part((yards / att - 3) * 0.25)
+    c = part(td / att * 20)
+    d = part(2.375 - ints / att * 25)
+    return (a + b + c + d) / 6 * 100
 
 
 def box_score(events: list[Event], time_of_possession=None) -> tuple[TeamStats, ...]:
@@ -65,6 +91,8 @@ def box_score(events: list[Event], time_of_possession=None) -> tuple[TeamStats, 
                 t.pass_attempts += 1
                 t.completions += 1
                 t.pass_yards += e.yards
+                if e.down and e.points.get(e.team) == 6:
+                    t.pass_touchdowns += 1
             case "pass_incomplete":
                 t.pass_attempts += 1
             case "interception":

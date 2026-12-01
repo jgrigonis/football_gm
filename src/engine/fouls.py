@@ -30,12 +30,12 @@ OFFSIDE = 0.0017  # each defensive lineman and linebacker
 DELAY_OF_GAME = 0.003  # the quarterback; three times as likely milking the clock
 HURRY_PRE_SNAP = 1.3  # no-huddle snaps draw more pre-snap fouls
 # Live ball.
-HOLD_PER_SECOND = 0.0021  # an offensive blocker, per second engaged
+HOLD_PER_SECOND = 0.0025  # an offensive blocker, per second engaged
 SACK_HOLD = 1.6  # ...more likely when the rusher is winning
 ILLEGAL_FORMATION = 0.0025  # per snap
 ILLEGAL_SHIFT = 0.003  # per snap
 ILLEGAL_HANDS = 0.0006  # each defender, per second engaged with a blocker
-DEF_HOLD = 0.012  # each man covering a receiver closely before the throw
+DEF_HOLD = 0.014  # each man covering a receiver closely before the throw
 DPI = 0.35  # tight coverage at the catch point on an incompletion
 OPI = 0.035  # tight coverage at the catch point on a completion
 ROUGHING = 0.007  # a rusher on the quarterback just after the throw

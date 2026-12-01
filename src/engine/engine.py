@@ -14,6 +14,7 @@ Outcomes come out of the movement: separation, pressure and yards after the
 catch are never rolled directly.
 """
 
+import dataclasses
 import math
 from dataclasses import dataclass
 
@@ -74,6 +75,7 @@ class Ball:
     arrive_t: float
     target: int  # intended receiver
     throwaway: bool = False
+    batted: bool = False  # knocked down at the line
     end_z: float = 1.2  # height it comes down to: hands, or the turf
 
     def position(self, t: float) -> tuple[float, float, float]:
@@ -93,6 +95,10 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
     FALL = (0.45, 0.35)
     # Log-odds of an even tackle attempt succeeding.
     TACKLE_BASE = 2.8
+    # A lineman in the throwing lane right in front of the passer gets a
+    # hand on about this share of balls, more when he stands taller and
+    # jumps better than the passer is tall.
+    BAT_CHANCE = 0.1
     # The weather on this play; the resolver sets it before run().
     conditions: PlayConditions = CALM
 
@@ -756,6 +762,8 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
                 for h, h_r in self.helpers.items()
             ):
                 block *= 1.3
+            # A bull rush: weight tells, as it does at the point of attack.
+            rush += 0.04 * (self.mass[r] - self.mass[b])
             drift = 0.5 + (rush - block) * 0.012
             m = self.meter[r] + drift * DT + 0.45 * math.sqrt(DT) * self.rng.normal()
             m = max(m, -1.0)
@@ -1026,6 +1034,40 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
         self.phase = "air"
         self.carrier = -1
         self.event(f"Pass to {self.slots[r]}, {dist:.0f} yards in the air")
+        self._batted(qb, aim)
+
+    def _batted(self, qb: int, aim: np.ndarray) -> None:
+        """A rusher in the lane just in front of the passer may knock the
+        ball down: height and a good jump against the passer's height."""
+        start = self.pos[qb]
+        line = aim - start
+        n = math.hypot(line[0], line[1])
+        if n < 1e-6:
+            return
+        line = line / n
+        for j in range(11, 22):
+            if self.body[j] not in (Body.ENGAGED, Body.RUNNING):
+                continue
+            rel = self.pos[j] - start
+            along = float(rel @ line)
+            perp = abs(line[0] * rel[1] - line[1] * rel[0])
+            if not (0.6 < along < 3.0 and perp < 0.8):
+                continue
+            p = self.players[j]
+            edge = (p.height - self.players[qb].height) + (
+                p.skill(Skill.JUMPING) - 60
+            ) * 0.1
+            if self.rng.random() < self.BAT_CHANCE * math.exp(0.15 * edge):
+                end = self.pos[j] + line * 0.5
+                self.ball = dataclasses.replace(
+                    self.ball,
+                    end=end,
+                    arrive_t=self.t + 0.15,
+                    batted=True,
+                    end_z=2.6,
+                )
+                self.event(f"Batted down by {self.slots[j]}")
+                return
 
     def _throw_away(self) -> None:
         qb = self.qb
@@ -1046,7 +1088,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
 
     def _catch_point(self) -> None:
         b = self.ball
-        if b.throwaway:
+        if b.throwaway or b.batted:
             self.outcome = Outcome.PASS_INCOMPLETE
             self._end_play("incomplete")
             return

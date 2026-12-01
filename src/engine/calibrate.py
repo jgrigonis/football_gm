@@ -10,12 +10,14 @@ extra points run in the play engine.
 """
 
 import argparse
+import multiprocessing
+import os
 import time
 from dataclasses import dataclass
 
 from src.engine.resolver import PlayEngineResolver
 from src.game.weather import sample_game_weather
-from src.game.boxscore import box_score
+from src.game.boxscore import box_score, passer_rating
 from src.game.events import EventKind
 from src.game.game import Game
 from src.game.ai.coordinator import Coordinator
@@ -55,6 +57,8 @@ TARGETS = [
     # yet), which are roughly one in eight of the NFL's.
     Target("Penalties", 5.4, 1.0),
     Target("Penalty yards", 46.0, 10.0),
+    # League passer rating, 2021-2024 seasons: about 89 to 93.
+    Target("Passer rating", 91.0, 4.0),
 ]
 
 
@@ -62,48 +66,73 @@ COACHES = {"coordinator": Coordinator, "simple": SimpleCoach}
 
 
 def league_stats(
-    games: int, seed: int = 0, coach: str = "coordinator"
+    games: int, seed: int = 0, coach: str = "coordinator", processes: int = 1
 ) -> dict[str, float]:
-    """Per-team-per-game stats over ``games`` all-average games."""
+    """Per-team-per-game stats over ``games`` games between league-average
+    clubs (generated rosters of quality 0)."""
+    jobs = [(g_seed, coach) for g_seed in range(seed, seed + games)]
+    if processes > 1:
+        with multiprocessing.Pool(processes) as pool:
+            parts = pool.map(_one_game, jobs)
+    else:
+        parts = [_one_game(job) for job in jobs]
+    teams, third = [], [0, 0]
+    kicks = {"field_goal": [0, 0], "pat_kick": [0, 0]}
+    punts, kickoffs = [], []
+    for g_teams, g_third, g_kicks, g_punts, g_kickoffs in parts:
+        teams += g_teams
+        third = [a + b for a, b in zip(third, g_third)]
+        for k in kicks:
+            kicks[k] = [a + b for a, b in zip(kicks[k], g_kicks[k])]
+        punts += g_punts
+        kickoffs += g_kickoffs
+    return _stats(teams, third, kicks, punts, kickoffs)
+
+
+def _one_game(job: tuple[int, str]):
+    g_seed, coach = job
     teams = []
     third = [0, 0]
     kicks = {"field_goal": [0, 0], "pat_kick": [0, 0]}
     punts = []  # (gross, net, returned yards or None)
     kickoffs = []  # (returned, where the next drive started or None)
-    for g_seed in range(seed, seed + games):
-        make = COACHES[coach]
-        coaches = (make(g_seed * 3 + 1), make(g_seed * 3 + 2))
-        _, _, weather = sample_game_weather(g_seed)
-        game = Game(
-            coaches, PlayEngineResolver(g_seed), seed=g_seed, weather=weather
-        ).play()
-        teams += box_score(game.events, game.time_of_possession)
-        plays = [e for e in game.events if e.kind == EventKind.PLAY]
-        for k, e in enumerate(plays):
-            if e.play_type == "kickoff":
-                nxt = plays[k + 1] if k + 1 < len(plays) else None
-                start = None
-                if nxt is not None and nxt.down == 1 and not e.points:
-                    start = nxt.ball_on
-                kickoffs.append((e.outcome == "kick_return", start))
-        for e in game.events:
-            if e.kind != EventKind.PLAY:
-                continue
-            # A flag that wipes out the snap replays the down.
-            replayed = e.penalty_accepted and not e.penalty_add_on
-            if e.play_type in ("run", "pass") and e.down == 3 and not replayed:
-                third[1] += 1
-                third[0] += bool(e.first_down or e.points)
-            if e.play_type == "punt" and not e.blocked and not e.penalty_accepted:
-                to_goal = 100 - e.ball_on
-                gross = min(e.kick_yards, to_goal)
-                touchback = e.kick_yards >= to_goal
-                net = gross - e.return_yards - (20 if touchback else 0)
-                returned = e.return_yards if "returned" in e.text else None
-                punts.append((gross, net, returned))
-            if e.play_type in kicks:
-                kicks[e.play_type][1] += 1
-                kicks[e.play_type][0] += e.outcome in ("field_goal_good", "try_good")
+    make = COACHES[coach]
+    coaches = (make(g_seed * 3 + 1), make(g_seed * 3 + 2))
+    _, _, weather = sample_game_weather(g_seed)
+    game = Game(
+        coaches, PlayEngineResolver(g_seed), seed=g_seed, weather=weather
+    ).play()
+    teams += box_score(game.events, game.time_of_possession)
+    plays = [e for e in game.events if e.kind == EventKind.PLAY]
+    for k, e in enumerate(plays):
+        if e.play_type == "kickoff":
+            nxt = plays[k + 1] if k + 1 < len(plays) else None
+            start = None
+            if nxt is not None and nxt.down == 1 and not e.points:
+                start = nxt.ball_on
+            kickoffs.append((e.outcome == "kick_return", start))
+    for e in game.events:
+        if e.kind != EventKind.PLAY:
+            continue
+        # A flag that wipes out the snap replays the down.
+        replayed = e.penalty_accepted and not e.penalty_add_on
+        if e.play_type in ("run", "pass") and e.down == 3 and not replayed:
+            third[1] += 1
+            third[0] += bool(e.first_down or e.points)
+        if e.play_type == "punt" and not e.blocked and not e.penalty_accepted:
+            to_goal = 100 - e.ball_on
+            gross = min(e.kick_yards, to_goal)
+            touchback = e.kick_yards >= to_goal
+            net = gross - e.return_yards - (20 if touchback else 0)
+            returned = e.return_yards if "returned" in e.text else None
+            punts.append((gross, net, returned))
+        if e.play_type in kicks:
+            kicks[e.play_type][1] += 1
+            kicks[e.play_type][0] += e.outcome in ("field_goal_good", "try_good")
+    return teams, third, kicks, punts, kickoffs
+
+
+def _stats(teams, third, kicks, punts, kickoffs) -> dict[str, float]:
     n = len(teams)
     att = sum(t.pass_attempts for t in teams)
     sacks = sum(t.sacks_taken for t in teams)
@@ -130,6 +159,13 @@ def league_stats(
         "Kickoff start": _mean([k[1] for k in kickoffs if k[1] is not None]),
         "Penalties": sum(t.penalties for t in teams) / n,
         "Penalty yards": sum(t.penalty_yards for t in teams) / n,
+        "Passer rating": passer_rating(
+            att,
+            sum(t.completions for t in teams),
+            sum(t.pass_yards for t in teams),
+            sum(t.pass_touchdowns for t in teams),
+            sum(t.interceptions_thrown for t in teams),
+        ),
     }
 
 
@@ -148,9 +184,11 @@ def main() -> None:
     parser.add_argument("--games", type=int, default=40)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--coach", choices=list(COACHES), default="coordinator")
+    parser.add_argument("--processes", type=int, default=os.cpu_count() or 1)
     args = parser.parse_args()
     start = time.time()
-    rows = report(league_stats(args.games, args.seed, args.coach))
+    stats = league_stats(args.games, args.seed, args.coach, args.processes)
+    rows = report(stats)
     print(f"{args.games} all-average games in {time.time() - start:.0f}s\n")
     print(f"{'Stat':22s}{'League':>10s}{'Target':>10s}  In range")
     for t, value, ok in rows:
