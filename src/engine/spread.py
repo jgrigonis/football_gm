@@ -18,8 +18,7 @@ import time
 
 import numpy as np
 
-from src.engine.calibrate import Target
-from src.engine.resolver import PlayEngineResolver
+from src.engine.calibrate import Target, resolver_class
 from src.game.ai.coordinator import Coordinator
 from src.game.boxscore import box_score, passer_rating
 from src.game.game import Game
@@ -48,7 +47,7 @@ def schedule(teams: int, weeks: int, rng: np.random.Generator) -> list:
 
 
 def _game(job):
-    g_seed, league_seed, (home, away), (q_home, q_away) = job
+    g_seed, league_seed, (home, away), (q_home, q_away), engine = job
     rosters = (
         generated_roster(home, seed=league_seed, quality=q_home),
         generated_roster(away, seed=league_seed, quality=q_away),
@@ -57,7 +56,7 @@ def _game(job):
     coaches = (Coordinator(g_seed * 3 + 1), Coordinator(g_seed * 3 + 2))
     game = Game(
         coaches,
-        PlayEngineResolver(g_seed, rosters=rosters),
+        resolver_class(engine)(g_seed, rosters=rosters),
         seed=g_seed,
         weather=weather,
     ).play()
@@ -75,6 +74,7 @@ def season(
     weeks: int = 17,
     processes: int = 1,
     quality_sd: float = TEAM_QUALITY_SD,
+    engine: str = "play",
 ) -> dict:
     """Per-club season totals: points per game and passer rating, with the
     club's quality."""
@@ -82,7 +82,7 @@ def season(
     quality = rng.normal(0.0, quality_sd, teams)
     pairs = schedule(teams, weeks, rng)
     jobs = [
-        (seed * 10_000 + k, seed, pair, (quality[pair[0]], quality[pair[1]]))
+        (seed * 10_000 + k, seed, pair, (quality[pair[0]], quality[pair[1]]), engine)
         for k, pair in enumerate(pairs)
     ]
     if processes > 1:
@@ -115,11 +115,12 @@ def main() -> None:
     parser.add_argument("--seasons", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--processes", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--engine", choices=("play", "fast"), default="play")
     args = parser.parse_args()
     start = time.time()
     rows = []
     for s in range(args.seed, args.seed + args.seasons):
-        result = season(s, processes=args.processes)
+        result = season(s, processes=args.processes, engine=args.engine)
         rows.append(spread_stats(result))
         r = np.corrcoef(result["quality"], result["ppg"])[0, 1]
         print(

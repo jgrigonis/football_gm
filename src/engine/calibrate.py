@@ -65,12 +65,25 @@ TARGETS = [
 COACHES = {"coordinator": Coordinator, "simple": SimpleCoach}
 
 
+def resolver_class(engine: str):
+    """The play engine, or the fast engine fitted to it."""
+    if engine == "fast":
+        from src.engine.fast import FastResolver
+
+        return FastResolver
+    return PlayEngineResolver
+
+
 def league_stats(
-    games: int, seed: int = 0, coach: str = "coordinator", processes: int = 1
+    games: int,
+    seed: int = 0,
+    coach: str = "coordinator",
+    processes: int = 1,
+    engine: str = "play",
 ) -> dict[str, float]:
     """Per-team-per-game stats over ``games`` games between league-average
     clubs (generated rosters of quality 0)."""
-    jobs = [(g_seed, coach) for g_seed in range(seed, seed + games)]
+    jobs = [(g_seed, coach, engine) for g_seed in range(seed, seed + games)]
     if processes > 1:
         with multiprocessing.Pool(processes) as pool:
             parts = pool.map(_one_game, jobs)
@@ -89,8 +102,8 @@ def league_stats(
     return _stats(teams, third, kicks, punts, kickoffs)
 
 
-def _one_game(job: tuple[int, str]):
-    g_seed, coach = job
+def _one_game(job: tuple[int, str, str]):
+    g_seed, coach, engine = job
     teams = []
     third = [0, 0]
     kicks = {"field_goal": [0, 0], "pat_kick": [0, 0]}
@@ -100,7 +113,7 @@ def _one_game(job: tuple[int, str]):
     coaches = (make(g_seed * 3 + 1), make(g_seed * 3 + 2))
     _, _, weather = sample_game_weather(g_seed)
     game = Game(
-        coaches, PlayEngineResolver(g_seed), seed=g_seed, weather=weather
+        coaches, resolver_class(engine)(g_seed), seed=g_seed, weather=weather
     ).play()
     teams += box_score(game.events, game.time_of_possession)
     plays = [e for e in game.events if e.kind == EventKind.PLAY]
@@ -185,11 +198,15 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--coach", choices=list(COACHES), default="coordinator")
     parser.add_argument("--processes", type=int, default=os.cpu_count() or 1)
+    parser.add_argument("--engine", choices=("play", "fast"), default="play")
     args = parser.parse_args()
     start = time.time()
-    stats = league_stats(args.games, args.seed, args.coach, args.processes)
+    stats = league_stats(args.games, args.seed, args.coach, args.processes, args.engine)
     rows = report(stats)
-    print(f"{args.games} all-average games in {time.time() - start:.0f}s\n")
+    print(
+        f"{args.games} all-average games ({args.engine} engine)"
+        f" in {time.time() - start:.0f}s\n"
+    )
     print(f"{'Stat':22s}{'League':>10s}{'Target':>10s}  In range")
     for t, value, ok in rows:
         print(

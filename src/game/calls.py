@@ -151,3 +151,8 @@ class PlayResult:
     kicking_team_ball: bool = False
     # The play engine's replay (positions per tick); None from other engines.
     replay: Any = field(default=None, compare=False, repr=False)
+    # Engines without a replay report these directly: the offense's
+    # personnel, the defense's front and anyone hurt (as Injury.to_dict()).
+    personnel: str = ""
+    front: str = ""
+    injuries: tuple = field(default=(), compare=False)
