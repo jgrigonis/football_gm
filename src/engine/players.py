@@ -57,6 +57,7 @@ BODIES = {
     "S": (72, 205),
     "K": (73, 195),
     "P": (74, 210),
+    "LS": (74, 240),
 }
 
 
@@ -68,6 +69,7 @@ class Player:
     weight: float
     skills: dict[Skill, float] = field(default_factory=dict)
     name: str = ""
+    id: int = 0  # unique across the league; 0 for stand-ins off any roster
 
     def skill(self, s: Skill) -> float:
         return self.skills.get(s, 50.0)

@@ -34,6 +34,12 @@ from src.game.state import GameState
 
 Play = PassPlay | RunPlay
 
+# Fronts too light for the personnel against them: a defense caught in one
+# by a no-huddle offense that doesn't sub can't get out of it.
+LIGHT_FRONTS = {"Dime": ("11", "12", "21", "22"), "Nickel": ("12", "21", "22")}
+TRAP_RATE = 0.5  # chance to go no-huddle on a trapped defense, at 100 aggression
+NO_SUB = 0.25  # weight on a personnel change while hurrying (it costs time)
+
 # Plays that need room behind the defense.
 DEEP = {"Four Verticals", "Deep Shot", "PA Power", "Fade", "Dagger"}
 SELF_SCOUT_WINDOW = 8  # recent calls the coach remembers
@@ -145,6 +151,8 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
         self._pending: tuple[str, int] | None = None  # (play, team)
         self._seen = 0  # game events already read
         self.by_name = {p.name: p for p in (*self.runs, *self.passes)}
+        self._keep = ""  # personnel to stay in this snap (no-huddle)
+        self._trap = False  # going no-huddle to keep a light front on the field
         self._setup_defense()
 
     # ------------------------------------------------------------ learning
@@ -208,6 +216,8 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
             return 1.0
         base = super().pass_rate(game, team)
         shift = (self.plan.pass_rate - 0.52) + self.personality.pass_lean
+        if self._trap:
+            shift -= 0.2  # run at the light box
         return min(0.95, max(0.05, base + shift))
 
     def weights(self, game: Game, team: int, kind: PlayType) -> dict[str, float]:
@@ -221,10 +231,49 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
             w *= self.plan.favorites.get(p.name, 1.0)
             w *= self.working(p) * self.self_scout(p) * self.matchup(p)
             out[p.name] = w
+        if self._keep:
+            # A substitution gives the defense time to match.
+            kept = {
+                n: w * (1.0 if self.by_name[n].form.personnel == self._keep else NO_SUB)
+                for n, w in out.items()
+                if not self._trap or self.by_name[n].form.personnel == self._keep
+            }
+            out = kept or out
         return out
 
+    # ------------------------------------------------------ tempo/personnel
+
+    def _plan_tempo(self, game: Game, team: int) -> None:
+        """Tempo, clock and personnel are one decision. A hurrying offense
+        keeps its personnel when it can, because a substitution lets the
+        defense sub too. And when the defense is in a front too light for
+        our personnel, an aggressive coach goes no-huddle without subbing,
+        keeping it there, and runs at it."""
+        self._keep, self._trap = "", False
+        last = game.last_snap(team) if hasattr(game, "last_snap") else None
+        if last is None or not last.personnel:
+            return
+        s = game.state
+        hurrying = self.hurrying(s, team)
+        light = last.personnel in LIGHT_FRONTS.get(last.front, ())
+        if (
+            light
+            and not hurrying
+            and s.down < 4
+            and self._tempo(s, team) == Tempo.NORMAL
+        ):
+            rate = TRAP_RATE * self.personality.aggressiveness / 100
+            self._trap = bool(self.rng.random() < rate)
+        if hurrying or self._trap:
+            self._keep = last.personnel
+
     def offense_call(self, game: Game, team: int) -> OffenseCall:
+        self._plan_tempo(game, team)
         call = super().offense_call(game, team)
+        trapped = self._trap and call.play_type in (PlayType.RUN, PlayType.PASS)
+        self._keep, self._trap = "", False
+        if trapped:
+            call = dataclasses.replace(call, tempo=Tempo.HURRY)
         play = self.by_name.get(call.play_name)
         if play is None and call.play_name == "Hail Mary":
             return dataclasses.replace(call, personnel="10")

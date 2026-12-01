@@ -32,7 +32,8 @@ class Replay:
     ball_on: int
     play: str
     coverage: str
-    # slot, team (0 offense, 1 defense), position, number, height (in), weight (lb)
+    # slot, team (0 offense, 1 defense), position, number, height (in),
+    # weight (lb), and the player's id and name when he's on a roster
     players: list[dict]
     frames: list[Frame] = field(default_factory=list)
     events: list[tuple[float, str]] = field(default_factory=list)
@@ -40,6 +41,10 @@ class Replay:
     # The weather on the play: wind (x, y yards a second, play coordinates),
     # temperature, wet and snow, for the viewer's rain, snow and streamers.
     conditions: dict = field(default_factory=dict)
+    # Snaps from scrimmage: the offense's personnel (RBs then TEs) and the
+    # defense's front, the packages on the field.
+    personnel: str = ""
+    front: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -61,4 +66,23 @@ class Replay:
             "events": [{"t": t, "text": text} for t, text in self.events],
             "summary": self.summary,
             "conditions": self.conditions,
+            "personnel": self.personnel,
+            "front": self.front,
         }
+
+
+def player_rows(slots, teams, players) -> list[dict]:
+    """The replay's player list: who stood in each slot."""
+    return [
+        {
+            "slot": slot,
+            "team": team,
+            "position": p.position,
+            "number": p.number,
+            "height": p.height,
+            "weight": p.weight,
+            "id": p.id,
+            "name": p.name,
+        }
+        for slot, team, p in zip(slots, teams, players)
+    ]

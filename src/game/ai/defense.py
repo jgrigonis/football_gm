@@ -103,7 +103,9 @@ class DefensiveCalls:
     def defense_weights(self, game, team: int, personnel: str) -> dict[str, float]:
         s = game.state
         p_pass = self.predict_pass(game, team, personnel)
-        fronts = self.fronts_for(s, personnel, p_pass)
+        # Caught by a no-huddle offense that didn't sub: no time to change.
+        locked = getattr(game, "locked_front", "")
+        fronts = [locked] if locked else self.fronts_for(s, personnel, p_pass)
         prevent = (
             self.late(s, 60) or (s.quarter == 2 and s.clock <= 30)
         ) and s.yards_to_goal >= 35

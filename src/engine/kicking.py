@@ -24,7 +24,7 @@ import numpy as np
 
 from src.engine.engine import DEFENSE, DT, OFFENSE, SIDELINE, Ball, PassPlaySim, _dist
 from src.engine.players import Lineup, Player, Skill
-from src.engine.replay import Body, Frame, Replay
+from src.engine.replay import Body, Frame, Replay, player_rows
 from src.game.calls import Outcome, PlayResult
 
 FLIGHT_DT = 0.01
@@ -341,17 +341,7 @@ class KickPlaySim(PassPlaySim):
             ball_on=ball_on,
             play=self.PLAY_NAME,
             coverage="",
-            players=[
-                {
-                    "slot": self.slots[i],
-                    "team": self.team[i],
-                    "position": p[i].position,
-                    "number": p[i].number,
-                    "height": p[i].height,
-                    "weight": p[i].weight,
-                }
-                for i in range(self.n)
-            ],
+            players=player_rows(self.slots, self.team, p),
         )
         self._record()
 

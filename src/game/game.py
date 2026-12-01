@@ -138,6 +138,9 @@ class Game:
         self.rng = np.random.default_rng(seed)
         self.events: list[Event] = []
         self.offense_personnel = ""  # what the defense sees before it calls
+        # The front the defense must stay in: set when the offense goes
+        # no-huddle without changing personnel, so the defense can't sub.
+        self.locked_front = ""
         self.time_of_possession = [0.0, 0.0]
         self.state = GameState(
             clock=float(rules.quarter_seconds),
@@ -179,16 +182,46 @@ class Game:
         runoff = 0.0
         if s.phase == Phase.SCRIMMAGE and not s.untimed_down:
             runoff = self._between_play_seconds(offense.tempo)
+            if runoff and offense.tempo == Tempo.HURRY and self._subbed(offense):
+                # The officials hold the snap while the defense matches.
+                runoff = max(runoff, round(float(self.rng.uniform(15, 19)), 1))
             if runoff and self._run_clock_between_plays(runoff):
                 # The two-minute warning or the end of the period came first.
                 self.check_invariants()
                 return
 
         self.offense_personnel = offense.personnel
+        self.locked_front = self._locked_front(offense)
         defense = self.coaches[s.defense].defense_call(self, s.defense)
         result = self.resolver.resolve(self, offense, defense)
         self.apply(offense, result, runoff)
         self.check_invariants()
+
+    # ----------------------------------------------------------- personnel
+
+    def last_snap(self, team: int) -> Event | None:
+        """The previous event, when it was a snap from scrimmage by ``team``
+        in the same series of plays: no stoppage, score or change of
+        possession since. Substitution rules only bite then."""
+        if not self.events or self.state.phase != Phase.SCRIMMAGE:
+            return None
+        e = self.events[-1]
+        live = e.kind == EventKind.PLAY and e.team == team and e.down > 0
+        if not live or e.turnover or e.points or not e.front:
+            return None
+        return e
+
+    def _subbed(self, offense: OffenseCall) -> bool:
+        last = self.last_snap(self.state.possession)
+        return bool(last and offense.personnel and offense.personnel != last.personnel)
+
+    def _locked_front(self, offense: OffenseCall) -> str:
+        """No huddle and no substitution: the defense has no chance to
+        change its package, so it stays in the front it last played."""
+        last = self.last_snap(self.state.possession)
+        if offense.tempo != Tempo.HURRY or last is None or not offense.personnel:
+            return ""
+        return last.front if offense.personnel == last.personnel else ""
 
     def call_timeout(self, team: int) -> None:
         s = self.state
@@ -850,6 +883,8 @@ class Game:
                 penalty_team=pen_team,
                 penalty_yards=penalty.yards if penalty else 0,
                 penalty_accepted=accepted,
+                personnel=getattr(result.replay, "personnel", ""),
+                front=getattr(result.replay, "front", ""),
                 score=(s.score[0], s.score[1]),
                 replay=result.replay,
             )

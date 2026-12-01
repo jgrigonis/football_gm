@@ -72,8 +72,14 @@ def test_two_minute_drill_down_three():
             e.play_type == "kneel" and e.score[0] <= e.score[1] for e in ours
         )
         assert all(e.play_type != "punt" or e.down == 4 for e in ours)
-        # Hurry-up: the clock barely runs between our snaps.
-        assert all(e.runoff <= 13 for e in ours if e.play_type in ("run", "pass"))
+        # Hurry-up: the clock barely runs between our snaps, unless we sub
+        # and the officials hold the snap for the defense to match.
+        prev = ""
+        for e in ours:
+            if e.play_type in ("run", "pass"):
+                subbed = prev and e.personnel != prev
+                assert e.runoff <= (19 if subbed else 13), (seed, e)
+            prev = e.personnel
         stopped_clock += sum(e.play_type == "spike" for e in ours) + sum(
             e.kind == EventKind.TIMEOUT and e.team == 0 for e in events
         )
