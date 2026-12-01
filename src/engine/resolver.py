@@ -32,7 +32,7 @@ from src.game.calls import (
     PlayType,
 )
 from src.game.fitness import Fitness
-from src.game.roster import Roster, stand_in_roster
+from src.game.roster import Roster, generated_roster
 from src.game.state import Phase
 from src.game.stub import StubResolver
 
@@ -48,8 +48,8 @@ class PlayEngineResolver:
         self.stub = StubResolver(int(seeds[1].generate_state(1)[0]), penalty_rate=0.0)
         # Each club's depth chart fills every unit it sends out.
         self.rosters = rosters or (
-            stand_in_roster(0, seed=seed),
-            stand_in_roster(1, seed=seed),
+            generated_roster(0, seed=seed),
+            generated_roster(1, seed=seed),
         )
         # Legs and health: who's tired, resting or hurt.
         self.fitness = Fitness(self.rosters, np.random.default_rng(seeds[2]))

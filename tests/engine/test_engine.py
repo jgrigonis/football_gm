@@ -192,3 +192,30 @@ def test_no_rusher_waits_next_to_the_qb_without_a_sack():
                     lingering += 1
                     break
     assert lingering == 0
+
+
+def test_tall_linemen_bat_down_more_passes(monkeypatch):
+    def batted(height):
+        defense = identical_lineup(DEFENSE_SLOTS)
+        for slot in ("DE_L", "DT_L", "DT_R", "DE_R"):
+            defense.players[slot].height = height
+        rng = np.random.default_rng(3)
+        n = 0
+        for k in range(150):
+            sim = PassPlaySim(
+                PASS_PLAYS[k % len(PASS_PLAYS)],
+                DEFENSE_CALLS[k % 7],
+                OFFENSE,
+                defense,
+                25,
+                rng,
+            )
+            result, replay = sim.run()
+            if sim.ball is not None and sim.ball.batted:
+                assert result.outcome == Outcome.PASS_INCOMPLETE
+                assert any("Batted down" in text for _, text in replay.events)
+                n += 1
+        return n
+
+    monkeypatch.setattr(PassPlaySim, "BAT_CHANCE", 0.5)
+    assert batted(81) > batted(72) > 0

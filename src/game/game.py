@@ -494,10 +494,15 @@ class Game:
                 info.text = "Fake field goal! " + info.text
             self._advance(st, r.yards, info)
         elif o in (Outcome.PASS_INCOMPLETE, Outcome.SPIKE):
+            batted = r.replay is not None and any(
+                text.startswith("Batted down") for _, text in r.replay.events
+            )
             info.text = (
-                "Pass incomplete."
-                if o == Outcome.PASS_INCOMPLETE
-                else ("Spiked to stop the clock.")
+                "Spiked to stop the clock."
+                if o == Outcome.SPIKE
+                else "Pass batted down at the line."
+                if batted
+                else "Pass incomplete."
             )
             self._advance(st, 0, info)
         elif o in (Outcome.INTERCEPTION, Outcome.FUMBLE_LOST):

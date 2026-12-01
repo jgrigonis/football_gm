@@ -102,8 +102,11 @@ class Player:
 
     @property
     def reach(self) -> float:
-        """Catch radius in yards, from height."""
-        return 1.25 + (self.height - 72) / 36 * 0.3
+        """Catch radius in yards: longer for a taller man, and for one who
+        gets up for the ball."""
+        return (
+            1.25 + (self.height - 72) * 0.012 + (self.skill(Skill.JUMPING) - 60) * 0.003
+        )
 
 
 def identical_player(position: str, number: int, rating: float = 60.0) -> Player:
