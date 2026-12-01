@@ -52,7 +52,8 @@ def box_score(events: list[Event], time_of_possession=None) -> tuple[TeamStats, 
         if e.penalty and e.penalty_accepted:
             teams[e.penalty_team].penalties += 1
             teams[e.penalty_team].penalty_yards += e.penalty_yards
-            continue  # the play itself didn't count
+            if not e.penalty_add_on:
+                continue  # the play itself didn't count
         t = teams[e.team]
         if e.first_down:
             t.first_downs += 1

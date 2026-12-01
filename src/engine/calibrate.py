@@ -51,6 +51,10 @@ TARGETS = [
     # kickoffs returned; drives start around the 28. Approximate.
     Target("Kickoff return rate", 0.745, 0.08, "{:.0%}"),
     Target("Kickoff start", 28.5, 2.5),
+    # Accepted flags per team, not counting special teams fouls (not called
+    # yet), which are roughly one in eight of the NFL's.
+    Target("Penalties", 5.4, 1.0),
+    Target("Penalty yards", 46.0, 10.0),
 ]
 
 
@@ -85,7 +89,9 @@ def league_stats(
         for e in game.events:
             if e.kind != EventKind.PLAY:
                 continue
-            if e.play_type in ("run", "pass") and e.down == 3:
+            # A flag that wipes out the snap replays the down.
+            replayed = e.penalty_accepted and not e.penalty_add_on
+            if e.play_type in ("run", "pass") and e.down == 3 and not replayed:
                 third[1] += 1
                 third[0] += bool(e.first_down or e.points)
             if e.play_type == "punt" and not e.blocked and not e.penalty_accepted:
@@ -122,6 +128,8 @@ def league_stats(
         "Punt return": _mean([p[2] for p in punts if p[2] is not None]),
         "Kickoff return rate": _mean([k[0] for k in kickoffs]),
         "Kickoff start": _mean([k[1] for k in kickoffs if k[1] is not None]),
+        "Penalties": sum(t.penalties for t in teams) / n,
+        "Penalty yards": sum(t.penalty_yards for t in teams) / n,
     }
 
 

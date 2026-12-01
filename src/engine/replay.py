@@ -47,6 +47,8 @@ class Replay:
     front: str = ""
     # Players hurt on the play (the game layer fills this in).
     injuries: list[dict] = field(default_factory=list)
+    # A pre-snap foul: nobody moved, the ball was never snapped.
+    dead_ball: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -71,6 +73,7 @@ class Replay:
             "personnel": self.personnel,
             "front": self.front,
             "injuries": self.injuries,
+            "dead_ball": self.dead_ball,
         }
 
 

@@ -45,6 +45,7 @@ class Event:
     penalty_team: int | None = None
     penalty_yards: int = 0
     penalty_accepted: bool = False
+    penalty_add_on: bool = False  # enforced after the play, which still counts
     # Snaps from scrimmage in the play engine: the offense's personnel
     # (RBs then TEs) and the defense's front.
     personnel: str = ""

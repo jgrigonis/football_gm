@@ -9,6 +9,7 @@ import numpy as np
 
 from src.engine.conditions import CALM, PlayConditions
 from src.engine.engine import PassPlaySim
+from src.engine.fouls import dead_ball, live_foul, pre_snap_foul, with_penalty
 from src.engine.rungame import RunPlaySim
 from src.engine.kicking import FieldGoalSim, PuntSim
 from src.engine.kickoff import KickoffSim
@@ -97,7 +98,14 @@ class PlayEngineResolver:
             sim_class = RunPlaySim if isinstance(play, RunPlay) else PassPlaySim
             sim = sim_class(play, *args, mirror=mirror)
         sim.conditions = conditions
+        flags = scrimmage and not clock_play  # tries and clock plays: no flags yet
+        pre = pre_snap_foul(sim, offense.tempo.value, self.rng) if flags else None
+        if pre is not None:
+            self.plays_run += 1
+            return _stamp(dead_ball(sim, pre, kind.value), conditions)
         result, _ = sim.run()
+        if flags:
+            result = with_penalty(result, live_foul(sim, result, self.rng))
         result = self._after(game, _stamp(result, conditions), conditions)
         self.plays_run += 1
         if two_point:

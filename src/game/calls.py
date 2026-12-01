@@ -115,6 +115,11 @@ class Penalty:
     # Spot fouls (pass interference) are enforced from the spot, given as yards
     # past the line of scrimmage; None enforces from the previous spot.
     spot: int | None = None
+    # Who was flagged ("#76 Jones"), for the play-by-play.
+    player: str = ""
+    # Fouls after the play (a personal foul on the tackle): the play stands
+    # and the yards are added on from where it ended.
+    add_on: bool = False
 
 
 @dataclass(frozen=True)

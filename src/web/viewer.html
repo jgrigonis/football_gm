@@ -227,7 +227,7 @@ function buildTrack(R, meta) {
       setS(i, s); st[i] += dt; dist[i] += sp * dt;
     }
     let ball;
-    if (t < SNAP_S && !kick) {
+    if (t < SNAP_S && !kick && !R.dead_ball) {
       const u = t / SNAP_S;
       ball = { m: 'free', x: lerp(0, x[qb] + 0.2, u), y: 0.2 + u * 1.1 + Math.sin(u * PI) * 0.3, z: lerp(LOS, z[qb] + 0.25, u) };
     } else if (c >= 0) ball = { m: 'hold', who: c, grip: c === qb && caughtBy < 0 };
