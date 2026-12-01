@@ -70,6 +70,9 @@ class Player:
     skills: dict[Skill, float] = field(default_factory=dict)
     name: str = ""
     id: int = 0  # unique across the league; 0 for stand-ins off any roster
+    # In-game tiredness, 0 fresh .. 1 spent; the game layer sets it before
+    # each snap. It takes a little off speed, burst and reactions.
+    fatigue: float = 0.0
 
     def skill(self, s: Skill) -> float:
         return self.skills.get(s, 50.0)
@@ -83,17 +86,19 @@ class Player:
     @property
     def top_speed(self) -> float:
         """Yards per second."""
-        return (6.0 + 0.04 * self.skill(Skill.SPEED)) * self.mass_factor
+        fresh = (6.0 + 0.04 * self.skill(Skill.SPEED)) * self.mass_factor
+        return fresh * (1.0 - 0.12 * self.fatigue)
 
     @property
     def acceleration(self) -> float:
         """Yards per second squared."""
-        return (4.0 + 0.06 * self.skill(Skill.ACCELERATION)) * self.mass_factor
+        fresh = (4.0 + 0.06 * self.skill(Skill.ACCELERATION)) * self.mass_factor
+        return fresh * (1.0 - 0.15 * self.fatigue)
 
     @property
     def reaction_delay(self) -> float:
         """Seconds behind the true field state: ~0.15 elite, ~0.45 poor."""
-        return 0.48 - 0.0033 * self.skill(Skill.AWARENESS)
+        return 0.48 - 0.0033 * self.skill(Skill.AWARENESS) + 0.08 * self.fatigue
 
     @property
     def reach(self) -> float:

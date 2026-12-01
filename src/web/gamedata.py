@@ -7,6 +7,7 @@ game into a single viewer page.
 from dataclasses import dataclass
 
 from src.engine.resolver import PlayEngineResolver
+from src.game.boxscore import injury_report
 from src.game.events import Event, EventKind, clock_text
 from src.game.game import Game
 from src.game.ai.coordinator import Coordinator
@@ -81,6 +82,7 @@ def game_dict(sg: SimmedGame) -> dict:
             "intensity": sg.game.weather.intensity,
         },
         "plays": plays,
+        "injuries": injury_report(sg.game.events),
     }
 
 

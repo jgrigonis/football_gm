@@ -30,6 +30,7 @@ from src.game.calls import (
     PlayResult,
     PlayType,
 )
+from src.game.fitness import Fitness
 from src.game.roster import Roster, stand_in_roster
 from src.game.state import Phase
 from src.game.stub import StubResolver
@@ -41,7 +42,7 @@ class PlayEngineResolver:
         seed: int = 0,
         rosters: tuple[Roster, Roster] | None = None,
     ):
-        seeds = np.random.SeedSequence(seed).spawn(2)
+        seeds = np.random.SeedSequence(seed).spawn(3)
         self.rng = np.random.default_rng(seeds[0])
         self.stub = StubResolver(int(seeds[1].generate_state(1)[0]), penalty_rate=0.0)
         # Each club's depth chart fills every unit it sends out.
@@ -49,6 +50,8 @@ class PlayEngineResolver:
             stand_in_roster(0, seed=seed),
             stand_in_roster(1, seed=seed),
         )
+        # Legs and health: who's tired, resting or hurt.
+        self.fitness = Fitness(self.rosters, np.random.default_rng(seeds[2]))
         self.plays_run = 0
 
     def resolve(self, game, offense: OffenseCall, defense: DefenseCall) -> PlayResult:
@@ -57,17 +60,20 @@ class PlayEngineResolver:
         # The day's weather; a bare game state (as in some tests) is calm.
         weather = getattr(game, "conditions", None)
         conditions = weather(self.rng) if weather else CALM
+        locked = getattr(game, "locked_front", "")
+        self.fitness.before_snap(game, offense.tempo.value, locked=bool(locked))
         kick = self._kick(game, kind, offense.play_name)
         if kick is not None:
             kick.conditions = conditions
             result, _ = kick.run()
             self.plays_run += 1
-            return _stamp(result, conditions)
+            returned = kind != PlayType.FIELD_GOAL and result.return_yards != 0
+            return self._after(game, _stamp(result, conditions), conditions, returned)
         scrimmage = s.phase == Phase.SCRIMMAGE and kind in _SCRIMMAGE
         two_point = s.phase == Phase.TRY and kind == PlayType.TWO_POINT
         if not (scrimmage or two_point):
             return self.stub.resolve(game, offense, defense)
-        call = self._defense_call(defense, getattr(game, "locked_front", ""))
+        call = self._defense_call(defense, locked)
         ball_on = game.try_spot(kind) if two_point else s.ball_on
         clock_play = {PlayType.KNEEL: KNEEL, PlayType.SPIKE: SPIKE}.get(kind)
         play = clock_play or self._play(offense.play_name, kind, s, two_point)
@@ -75,8 +81,12 @@ class PlayEngineResolver:
         # package on the field.
         args = (
             call,
-            self.rosters[s.possession].chart.offense(play.form.spots),
-            self.rosters[s.defense].chart.defense(call.front),
+            self.rosters[s.possession].chart.offense(
+                play.form.spots, *self.fitness.bench(s.possession)
+            ),
+            self.rosters[s.defense].chart.defense(
+                call.front, *self.fitness.bench(s.defense)
+            ),
             ball_on,
             self.rng,
         )
@@ -88,11 +98,24 @@ class PlayEngineResolver:
             sim = sim_class(play, *args, mirror=mirror)
         sim.conditions = conditions
         result, _ = sim.run()
-        result = _stamp(result, conditions)
+        result = self._after(game, _stamp(result, conditions), conditions)
         self.plays_run += 1
         if two_point:
             return _try_result(result, 100 - ball_on)
         return result
+
+    def _after(self, game, result: PlayResult, c: PlayConditions, returned=False):
+        """Charge the snap to everyone's legs and note who got hurt."""
+        s = game.state
+        hurt = self.fitness.after_play(
+            result.replay, s.possession, c.temperature, (s.quarter, s.clock), returned
+        )
+        if result.replay is not None:
+            result.replay.injuries = [inj.to_dict() for inj in hurt]
+        return result
+
+    def _unit(self, team: int, name: str):
+        return self.rosters[team].chart.unit(name, self.fitness.bench(team)[0])
 
     def _defense_call(self, defense: DefenseCall, locked: str):
         """The defense's call, or a random one when it names none. A defense
@@ -109,12 +132,11 @@ class PlayEngineResolver:
     def _kick(self, game, kind: PlayType, name: str = ""):
         s = game.state
         mirror = bool(self.rng.integers(2))
-        kicking = self.rosters[s.possession].chart
-        receiving = self.rosters[s.defense].chart
+        k, r = s.possession, s.defense
         if s.phase == Phase.SCRIMMAGE and kind == PlayType.PUNT:
             return PuntSim(
-                kicking.unit("punt"),
-                receiving.unit("punt_return"),
+                self._unit(k, "punt"),
+                self._unit(r, "punt_return"),
                 s.ball_on,
                 self.rng,
                 mirror,
@@ -122,8 +144,8 @@ class PlayEngineResolver:
             )
         if s.phase == Phase.SCRIMMAGE and kind == PlayType.FIELD_GOAL:
             return FieldGoalSim(
-                kicking.unit("field_goal"),
-                receiving.unit("field_goal_block"),
+                self._unit(k, "field_goal"),
+                self._unit(r, "field_goal_block"),
                 s.ball_on,
                 self.rng,
                 mirror,
@@ -132,8 +154,8 @@ class PlayEngineResolver:
             )
         if s.phase == Phase.TRY and kind == PlayType.PAT_KICK:
             return FieldGoalSim(
-                kicking.unit("field_goal"),
-                receiving.unit("field_goal_block"),
+                self._unit(k, "field_goal"),
+                self._unit(r, "field_goal_block"),
                 game.try_spot(kind),
                 self.rng,
                 mirror,
@@ -147,8 +169,8 @@ class PlayEngineResolver:
         }.get(kind)
         if s.phase in (Phase.KICKOFF, Phase.SAFETY_KICK) and free:
             return KickoffSim(
-                kicking.unit("kickoff"),
-                receiving.unit("kick_return"),
+                self._unit(k, "kickoff"),
+                self._unit(r, "kick_return"),
                 s.ball_on,
                 self.rng,
                 mirror,

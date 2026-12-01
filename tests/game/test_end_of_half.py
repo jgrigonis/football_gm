@@ -85,7 +85,9 @@ def test_two_minute_drill_down_three():
         )
         last = ours[-1] if ours else None
         in_range = last is not None and game.field_goal_distance(last.ball_on) <= 50
-        if game.state.lead(0) < 0 and in_range and last.play_type != "field_goal":
+        kicked = last is not None and last.play_type == "field_goal"
+        lost_it = last is not None and last.turnover  # the drive ended another way
+        if game.state.lead(0) < 0 and in_range and not (kicked or lost_it):
             # Ran out of time in range only if the drive's last snap came
             # with almost no clock left.
             assert last.clock <= 6, (seed, last)

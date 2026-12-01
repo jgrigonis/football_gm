@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from src.engine.defense import FRONTS
+from src.game.names import full_name
 from src.engine.players import (
     BODIES,
     DEFENSE_SLOTS,
@@ -66,23 +67,6 @@ NUMBERS = {
     "LB": [*range(50, 60), *range(40, 50)],
 }
 
-FIRST_NAMES = (
-    "Aaron Andre Ben Brandon Caleb Calvin Chris Cole Darius Derek Devin Dion "
-    "Drew Eli Evan Grant Isaiah Jalen Jamal Jordan Josh Justin Kevin Kyle "
-    "Lamar Logan Marcus Mason Miles Nate Omar Owen Reggie Ryan Sam Terrell "
-    "Trey Tyler Victor Wes Xavier Zach"
-).split()
-LAST_NAMES = (
-    "Adams Allen Baker Banks Bell Brooks Bryant Carter Coleman Cooper Davis "
-    "Dixon Edwards Ellis Fields Ford Foster Gaines Graham Grant Greene Hall "
-    "Harris Hayes Hill Holmes Howard Hughes Jackson James Jenkins Johnson "
-    "Jones Kelly King Lewis Long Marshall Martin Mitchell Moore Morgan Murray "
-    "Nelson Owens Parker Patton Perry Porter Price Reed Rivers Robinson Ross "
-    "Russell Sanders Scott Simmons Spencer Stewart Sullivan Taylor Thomas "
-    "Turner Walker Ward Warren Washington Watson Webb Wells White Williams "
-    "Wilson Wright Young"
-).split()
-
 
 @dataclass
 class Roster:
@@ -111,7 +95,7 @@ def stand_in_roster(team: int, abbrev: str = "", seed: int = 0) -> Roster:
             number = next(n for n in NUMBERS[role] if n not in taken)
             taken.add(number)
             while True:
-                name = f"{rng.choice(FIRST_NAMES)} {rng.choice(LAST_NAMES)}"
+                name = full_name(rng)
                 if name not in names:
                     names.add(name)
                     break
@@ -256,36 +240,102 @@ class DepthChart:
         ids = self.roles[role]
         return self.roster.by_id(ids[min(k, len(ids) - 1)])
 
+    def role_of(self, pid: int) -> str:
+        """The player's own position list (his first scrimmage role)."""
+        for role, ids in self.roles.items():
+            if role not in SPECIAL_ROLES and pid in ids:
+                return role
+        return ""
+
+    def _pick(self, role: str, k: int, used: set[int], out, resting=()) -> Player:
+        """The k-th man on ``role`` who can go: never an injured player
+        (``out``), a resting one only when nobody else is left, and nobody
+        twice in one unit. When a list runs dry the next man comes from the
+        position nearest to it, then from anyone left on the roster."""
+        roles = (role, *FALLBACK.get(role, ()), *self.roles)
+        for avoid in (set(out) | set(resting), set(out)):
+            for n, r in enumerate(roles):
+                ids = [i for i in self.roles.get(r, ()) if i not in avoid]
+                if n == 0 and k < len(ids) and ids[k] not in used:
+                    return self._use(ids[k], used)
+                free = [i for i in ids[k if n == 0 else 0 :] if i not in used]
+                free += [i for i in ids if i not in used and i not in free]
+                if free:
+                    return self._use(free[0], used)
+        raise ValueError(f"nobody left to play {role}")
+
+    def _use(self, pid: int, used: set[int]) -> Player:
+        used.add(pid)
+        return self.roster.by_id(pid)
+
     # ---------------------------------------------------------- scrimmage
 
-    def offense(self, on_field: Iterable[str] = ()) -> Lineup:
+    def offense(self, on_field: Iterable[str] = (), out=(), resting=()) -> Lineup:
         """Every offense slot, with the slots in ``on_field`` (a formation's)
-        claiming the top of each list."""
-        players = self._fill(OFFENSE_FILL, set(on_field))
-        for slot, k in zip(OL_SLOTS, range(5)):
-            players[slot] = self.player("OL", k)
+        claiming the top of each list. Injured players (``out``) never play;
+        resting ones sit while there's a healthy man behind them."""
+        on = set(on_field) or set(OFFENSE_SLOTS)
+        used: set[int] = set()
+        players = {}
+        for slot in OL_SLOTS:
+            players[slot] = self._pick("OL", 0, used, out, resting)
+        players |= self._fill(OFFENSE_FILL, on, used, out, resting)
         return Lineup(players)
 
-    def defense(self, front: str = "4-3") -> Lineup:
-        return Lineup(self._fill(DEFENSE_FILL, set(FRONTS[front].slots)))
+    def defense(self, front: str = "4-3", out=(), resting=()) -> Lineup:
+        on = set(FRONTS[front].slots)
+        return Lineup(self._fill(DEFENSE_FILL, on, set(), out, resting))
 
-    def _fill(self, fill, on: set[str]) -> dict[str, Player]:
+    def _fill(self, fill, on: set[str], used, out, resting) -> dict[str, Player]:
         players = {}
         for role, slots in fill:
-            order = [s for s in slots if s in on] + [s for s in slots if s not in on]
-            for k, slot in enumerate(order):
-                players[slot] = self.player(role, k)
+            for slot in slots:
+                if slot in on:
+                    players[slot] = self._pick(role, 0, used, out, resting)
+        # Slots off the field still name someone, for the engine's lookups.
+        spare: set[int] = set(used)
+        for role, slots in fill:
+            for slot in slots:
+                if slot not in on:
+                    players[slot] = self._pick(role, 0, spare, out)
         return players
 
     # ------------------------------------------------------ special teams
 
-    def unit(self, name: str) -> Lineup:
+    def unit(self, name: str, out=()) -> Lineup:
         """A special teams unit, filled over the base lineups so any slot
-        the engine asks for has someone in it."""
-        players = {**self.offense().players, **self.defense().players}
+        the engine asks for has someone in it. Special teams don't rotate
+        for fatigue, but an injured man is replaced like anywhere else."""
+        base = {**self.offense(out=out).players, **self.defense(out=out).players}
+        used: set[int] = set()
+        players = {}
         for slot, (role, k) in UNITS[name].items():
-            players[slot] = self.player(role, k)
-        return Lineup(players)
+            players[slot] = self._pick(role, k, used, out)
+        return Lineup(base | players)
+
+
+SPECIAL_ROLES = ("HOLD", "GUN", "KR", "PR")
+# Who steps in when a position runs out of healthy players.
+FALLBACK = {
+    "QB": ("RB", "WR"),
+    "RB": ("FB", "WR"),
+    "FB": ("RB", "TE"),
+    "WR": ("CB", "RB", "TE"),
+    "TE": ("FB", "OL"),
+    "OL": ("DT", "TE"),
+    "DE": ("DT", "LB"),
+    "DT": ("DE", "OL"),
+    "LB": ("S", "DE"),
+    "CB": ("S", "WR"),
+    "S": ("CB", "LB"),
+    "K": ("P",),
+    "P": ("K",),
+    "LS": ("TE", "OL", "LB"),
+    "HOLD": ("QB", "K"),
+    "GUN": ("CB", "WR", "S"),
+    "KR": ("WR", "RB", "CB"),
+    "PR": ("WR", "CB", "RB"),
+}
 
 
 def check_slots() -> None:
