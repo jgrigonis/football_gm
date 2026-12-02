@@ -89,6 +89,9 @@ button[aria-pressed=true]{background:var(--gold);color:#1b1404;border-color:var(
 #call footer{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 14px;border-top:1px solid var(--line)}
 #call footer .lbl{color:var(--quiet);font-size:13px;margin-right:2px}
 #call .go{background:var(--gold);color:#1b1404;border-color:var(--gold)}
+#call header .fold{margin-left:auto;height:28px;align-self:center}
+#call header .left+.fold{margin-left:0}
+#call.min .note,#call.min .recent,#call.min .body,#call.min footer{display:none}
 #skip{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(60px + env(safe-area-inset-bottom,0px))}
 .cover{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);padding:16px;overflow-y:auto}
 .cover .card{width:min(460px,100%);padding:18px 20px;display:flex;flex-direction:column;gap:12px}
@@ -203,7 +206,7 @@ const wrapA = d => { d = (d + PI) % (2 * PI); if (d < 0) d += 2 * PI; return d -
 const lerpA = (a, b, u) => a + wrapA(b - a) * u;
 const ease = u => u * u * (3 - 2 * u);
 const BODY = { RUNNING: 0, ENGAGED: 1, TACKLING: 2, STUMBLING: 3, DOWN: 4 };
-const STATES = ['stance', 'run', 'block', 'engaged', 'rush', 'route', 'cover', 'drop', 'set', 'throw', 'catch', 'carry', 'wrapped', 'tackle', 'pile', 'fall', 'down', 'rise', 'stand', 'pursue', 'pull', 'kneel'];
+const STATES = ['stance', 'run', 'block', 'engaged', 'rush', 'route', 'cover', 'drop', 'set', 'throw', 'catch', 'carry', 'wrapped', 'tackle', 'pile', 'fall', 'down', 'rise', 'stand', 'pursue', 'pull', 'kneel', 'kick'];
 const SI = Object.fromEntries(STATES.map((s, i) => [s, i]));
 const W = 160 / 3;
 
@@ -261,6 +264,14 @@ function buildTrack(R, meta) {
   // The holder on a field goal or extra point kneels until the kick is away.
   const holds = /^(Field Goal|Extra Point)$/.test(R.play), kickedT = R.events.find(e => /^(Kick|Fake)/.test(e.text) && e.t > 0.2)?.t ?? 1.3;
   const evT = re => { const e = R.events.find(e => re.test(e.text)); return e ? e.t : null; };
+  // The kicker's leg swings through the ball as it goes: the punter's on a
+  // punt, the place kicker's on a field goal or extra point.
+  const puntT = R.play === 'Punt' ? evT(/^Punt away/) : null;
+  const kicker = puntT !== null ? qb : holds ? byslot('K') : -1, footT = puntT ?? (holds ? evT(/^Kick is up/) : null);
+  // Where the holder puts the ball down: he faces the snapper with it at his hand.
+  let spot = null;
+  if (holds) { const f = F.find(f => f.t >= kickedT - 0.05) || F[F.length - 1]; spot = [-f.ball[1], LOS + f.ball[0]]; }
+  let punterHas = false;
   const throwT = evT(/^(Pass to|Thrown away)/);
   const wx = (j, i) => -F[j].p[2 * i + 1], wz = (j, i) => LOS + F[j].p[2 * i];
   // Where the throw lands, for the QB to face as he lets it go.
@@ -289,6 +300,9 @@ function buildTrack(R, meta) {
     const f = F[j], t = f.t, c = f.c, j0 = Math.max(0, j - 1), j1 = Math.min(F.length - 1, j + 1), span = Math.max(1, j1 - j0) * dt;
     const thrown = throwT !== null && t >= throwT;
     if (c >= 0 && c !== holder) { holder = c; holdSince = t; if (c !== qb) caughtBy = c; }
+    // The punter, from the moment the snap reaches him until his foot meets it.
+    if (puntT !== null && c < 0) punterHas = t < puntT && (punterHas || hyp(f.ball[0] - F[j].p[2 * qb], f.ball[1] - F[j].p[2 * qb + 1]) < 0.8);
+    else punterHas = false;
     for (let i = 0; i < n; i++) {
       x[i] = wx(j, i); z[i] = wz(j, i);
       vx[i] = (wx(j1, i) - wx(j0, i)) / span; vz[i] = (wz(j1, i) - wz(j0, i)) / span;
@@ -301,7 +315,9 @@ function buildTrack(R, meta) {
         s = 'engaged';
         let best = 2.6;
         for (let o = 0; o < n; o++) if (P[o].team !== p.team && f.b[o] === BODY.ENGAGED) { const d = hyp(wx(j, o) - x[i], wz(j, o) - z[i]); if (d < best) { best = d; target = Math.atan2(wx(j, o) - x[i], wz(j, o) - z[i]); } }
-      } else if (holds && i === qb && c !== qb && t < kickedT + 0.5) { s = 'kneel'; }
+      } else if (holds && i === qb && c !== qb && t < kickedT + 0.5) { s = 'kneel'; target = Math.atan2(spot[0] - x[i], spot[1] + 1.2 - z[i]); }
+      else if (i === kicker && footT !== null && t >= footT - 0.15 && t < footT + 0.45) { s = 'kick'; target = 0; }
+      else if (i === qb && punterHas) { s = 'set'; target = 0; }
       else if (i === qb && throwT !== null && t >= throwT - 0.25 && t < throwT + 0.45) { s = 'throw'; if (aim) target = Math.atan2(aim[0] - x[i], aim[1] - z[i]) * 0.8; }
       else if (i === qb && c === qb && !thrown && sp < 2) { s = 'set'; target = 0; }
       else if (i === c && i !== qb) s = t - holdSince < 0.25 ? 'catch' : 'carry';
@@ -327,6 +343,7 @@ function buildTrack(R, meta) {
       const u = t / SNAP_S;
       ball = { m: 'free', x: lerp(0, x[qb] + 0.2, u), y: 0.2 + u * 1.1 + Math.sin(u * PI) * 0.3, z: lerp(LOS, z[qb] + 0.25, u) };
     } else if (c >= 0) ball = { m: 'hold', who: c, grip: c === qb && caughtBy < 0 };
+    else if (punterHas) ball = { m: 'hold', who: qb, grip: true };
     else {
       const bx = -f.ball[1], bz = LOS + f.ball[0];
       const prev = ticks[ticks.length - 1].ball;
@@ -337,7 +354,9 @@ function buildTrack(R, meta) {
       const still = prev.m === 'free' && Math.abs(prev.x - bx) < 1e-3 && Math.abs(prev.z - bz) < 1e-3;
       if (!still) deadAt = null;
       else if (deadAt === null && !kick && t > (throwT ?? 0) + 0.1) { deadAt = t; deadY = f.ball[2]; }
-      const y = deadAt === null ? f.ball[2] : Math.max(0.12, deadY - 5.35 * (t - deadAt) ** 2);
+      let y = deadAt === null ? f.ball[2] : Math.max(0.12, deadY - 5.35 * (t - deadAt) ** 2);
+      // The holder sets it down on its point for the kick.
+      if (holds && still && t > 0.2 && t < kickedT) y = Math.max(0.3, prev.y - 0.08);
       ball = { m: 'free', x: bx, y, z: bz, fly: deadAt === null };
     }
     push(ball);
@@ -360,7 +379,7 @@ function buildTrack(R, meta) {
     if (last.m === 'free') { const y = Math.max(0.12, last.y - 5.35 * tk * tk); push({ m: 'free', x: last.x, y, z: last.z }); }
     else push(last);
   }
-  return { ticks, dt, dur: (ticks.length - 1) * dt, pre: PRE * dt, whistle: whistle * dt, throwT: throwT === null ? null : throwT + PRE * dt, events: R.events.map(e => ({ t: e.t + PRE * dt, text: e.text })) };
+  return { ticks, dt, dur: (ticks.length - 1) * dt, pre: PRE * dt, whistle: whistle * dt, throwT: throwT === null ? null : throwT + PRE * dt, events: R.events.map(e => ({ t: e.t + PRE * dt, text: e.text })), holder: holds ? qb : -1, spot };
 }
 
 /* ================= SCENE ================= */
@@ -587,7 +606,13 @@ function pose(f, p, x, z, face, s, st, dist, sp) {
   else if (S === 'throw') { const u = Math.min(1, st / 0.45); lean = 0.15 + u * 0.25; aR = u < 0.55 ? lerp(-0.8, -2.8, u / 0.55) : lerp(-2.8, -0.9, (u - 0.55) / 0.45); aL = -1.0 + u * 0.5; eR = u < 0.55 ? -1.7 : lerp(-1.7, -0.2, (u - 0.55) / 0.45); eL = -0.8; lL = -0.35; lR = 0.25; kL = 0.25; kR = 0.35; }
   else if (S === 'catch') { aL = aR = -2.0; aLz = 0.2; aRz = -0.2; eL = eR = -0.5; lean = 0.2; }
   else if (S === 'carry') { aR = -0.4; aRz = 0.06; eR = -2.1; }
-  else if (S === 'kneel') { hipY = 0.6; lean = 0.3; lL = -1.4; kL = 1.5; lR = 0.2; kR = 1.7; aL = aR = -1.0; aLz = 0.15; aRz = -0.15; eL = eR = -0.3; headX = -0.2; }
+  else if (S === 'kneel') { hipY = 0.6; lean = 0.55; lL = -1.4; kL = 1.5; lR = 0.2; kR = 1.7; aL = -0.75; aLz = 0.35; eL = -0.15; aR = -0.9; aRz = -0.1; eR = -1.0; headX = -0.15; }
+  else if (S === 'kick') {
+    // Plant on the left foot, the right leg swings through and follows up.
+    const u = Math.min(1, st / 0.6), sw = u < 0.25 ? lerp(0.2, 0.7, u / 0.25) : lerp(0.7, -1.9, ease(Math.min(1, (u - 0.25) / 0.45)));
+    lean = u < 0.25 ? 0.15 : -0.15; lL = -0.1; kL = 0.25; lR = sw; kR = u < 0.25 ? 1.2 : lerp(1.2, 0.05, Math.min(1, (u - 0.25) / 0.3));
+    aL = -1.0; aLz = 0.7; eL = -0.3; aR = 0.5; aRz = -0.6; eR = -0.3;
+  }
   else if (S === 'pull') { lean = 0.05; aL = aR = -2.7; eL = eR = -0.3; lL = lR = 0; kL = kR = 0.1; }
   else if (S === 'tackle' || S === 'pile') { lean = 0.95; aL = aR = -1.4; aLz = -0.3; aRz = 0.3; eL = eR = -0.9; kL += 0.4; kR += 0.4; headX = -0.5; }
   else if (S === 'wrapped') { lean = 0.55; aR = -0.4; aRz = 0.06; eR = -2.1; aL = -1.2 + Math.sin(st * 18) * 0.4; eL = -0.5; }
@@ -616,6 +641,17 @@ function draw(tm) {
   const P = cur.R.players;
   for (let i = 0; i < P.length; i++) { const a = A.p[i], b = B.p[i]; pose(figs[i], P[i], lerp(a[0], b[0], u), lerp(a[1], b[1], u), lerpA(a[2], b[2], u), a[3], lerp(a[4], b[4], u), lerp(a[5], b[5], u), lerp(a[6], b[6], u)); }
   const ba = A.ball, bb = B.ball;
+  if (T.holder >= 0) {
+    // The holder kneels with his left hand on the spot, and stays that far
+    // over once he gets up.
+    const f = figs[T.holder];
+    if (STATES[A.p[T.holder][3]] === 'kneel') {
+      f.root.updateWorldMatrix(true, true);
+      const hand = f.elbows[0].localToWorld(new THREE.Vector3(0, -0.3, 0.03));
+      f.holdOff = [T.spot[0] - hand.x, T.spot[1] - hand.z];
+    }
+    if (f.holdOff) { f.root.position.x += f.holdOff[0]; f.root.position.z += f.holdOff[1]; }
+  }
   if (ba.m === 'hold') {
     const an = ba.grip ? figs[ba.who].grip : figs[ba.who].tuck;
     an.updateWorldMatrix(true, false); an.getWorldPosition(ballMesh.position); an.getWorldQuaternion(ballMesh.quaternion); ballMesh.rotateX(PI / 2);
@@ -660,7 +696,9 @@ const cams = {
   chase: (b, L) => [[b.x - 2, 4.2, b.z - 8.5], [b.x, 1.2, b.z + 4], 44],
   close: (b, L) => [[b.x - 2.2, 1.6, b.z + 2.2], [b.x, 1.15, b.z], 38],
   // The offense's huddle from behind the defense, tilted so it sits above the call sheet.
-  huddle: (b, L) => [[0, 6, b.z + 12], [0, -6, b.z - 8], 50]
+  huddle: (b, L) => [[0, 6, b.z + 12], [0, -6, b.z - 8], 50],
+  // Your own offense's huddle, from behind it.
+  ownHuddle: (b, L) => [[0, 6, b.z - 28], [0, -6, b.z - 8], 50]
 };
 let cam = 'qb', tNow = 0, playing = true, speed = 1, lastMs = null, snapCam = true, auto = true, endedAt = null, loadSeq = 0;
 const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
@@ -685,16 +723,24 @@ async function loadPlay(i) {
   $('pc').textContent = R ? (R.coverage ? `${R.play} vs ${R.coverage}` : R.play) : (KICKS[meta.play_type] || meta.play_type);
   $('ev').textContent = R || COACH ? '' : 'Kicks are not animated yet';
   C.live = false;
-  if (COACH && autoCam && C.team !== null) setCamQuiet(meta.team === C.team ? 'qb' : 'def');
+  if (COACH && C.team !== null) setCamQuiet(autoCam ? (meta.team === C.team ? 'qb' : 'def') : userCam);
+  // Going back over a play while a call is waiting: the call sheet folds down out of the way.
+  if (COACH && C.asking) foldCall(true);
   $('bBig').textContent = meta.text;
   $('bSub').textContent = `${qtrText(meta.quarter)} ${clockText(meta.clock)} · ${abbr(offense)} ${sitText(meta)}`;
   document.querySelectorAll('.it').forEach(el => el.classList.toggle('on', Number(el.dataset.i) === i));
   const on = document.querySelector(`.it[data-i="${i}"]`); if (on && !$('drawer').hidden) on.scrollIntoView({ block: 'nearest' });
-  const a = animated(); $('prev').disabled = !a.some(k => k < i); $('next').disabled = !a.some(k => k > i);
+  const a = animated(); $('prev').disabled = !a.some(k => k < i); $('next').disabled = !a.some(k => k > i) && !(COACH && C.drain);
   try { history.replaceState(null, '', `${location.search}#play-${i}`); } catch (e) {}
   window.__viewer.play = i; window.__viewer.ready = true;
 }
-const step = d => { const a = animated(); const k = d > 0 ? a.find(k => k > cur.i) : [...a].reverse().find(k => k < cur.i); if (k !== undefined) loadPlay(k); };
+const step = d => {
+  // Watching your new snaps in coach mode, Next goes on to the next of them (or to your call).
+  if (COACH && d > 0 && C.drain) { endedAt = null; nextQueued(); return; }
+  // Before the snap (the picture shown with a call), Prev is the last snap played.
+  const a = animated(), at = cur.i < 0 ? Infinity : cur.i;
+  const k = d > 0 ? a.find(k => k > at) : [...a].reverse().find(k => k < at); if (k !== undefined) loadPlay(k);
+};
 
 function hud() {
   const m = cur.meta, done = tNow >= whistle();
@@ -720,10 +766,11 @@ function frame(ms) {
   const dt = lastMs === null ? 0 : Math.min(0.05, (ms - lastMs) / 1000); lastMs = ms;
   if (!cur) return;
   if (playing) { tNow += dt * speed; if (tNow >= dur()) { tNow = dur(); playing = false; endedAt = ms; } }
-  if (COACH) { if (endedAt !== null && ms - endedAt > 900) { endedAt = null; nextQueued(); } }
+  // Coach mode: Auto goes on through your new snaps; off, each one waits for Next.
+  if (COACH) { if (auto && endedAt !== null && ms - endedAt > 900) { endedAt = null; nextQueued(); } }
   else if (auto && endedAt !== null && ms - endedAt > 1400) { endedAt = null; step(1); }
   const b = draw(tNow);
-  const [pos, look, fov] = cams[cur.track ? cur.lineupCam || cam : 'all22'](b, cur.meta.ball_on);
+  const [pos, look, fov] = cams[cur.track || cur.spot ? cur.lineupCam || cam : 'all22'](b, cur.meta.ball_on);
   const k = snapCam ? 1 : 1 - Math.exp(-dt * 4);
   camPos.lerp(new THREE.Vector3(...pos), k); camLook.lerp(new THREE.Vector3(...look), k);
   // A tall phone screen needs a wider lens to keep the play in frame.
@@ -735,13 +782,20 @@ function frame(ms) {
   renderer.render(scene, camera);
   hud();
 }
-const setCam = c => { cam = c; snapCam = true; if (cur) cur.lineupCam = null; document.querySelectorAll('[data-cam]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.cam === c))); window.__viewer.cam = c; };
-document.querySelectorAll('[data-cam]').forEach(btn => btn.addEventListener('click', () => { autoCam = false; setCam(btn.dataset.cam); }));
+const pressCam = c => { document.querySelectorAll('[data-cam]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.cam === c))); window.__viewer.cam = c; };
+const setCam = c => { cam = c; snapCam = true; if (cur) cur.lineupCam = null; pressCam(c); };
+// A camera you pick yourself: kept from then on (coach mode goes back to it after At the Line).
+const pickCam = c => { autoCam = false; userCam = c; setCam(c); };
+document.querySelectorAll('[data-cam]').forEach(btn => btn.addEventListener('click', () => pickCam(btn.dataset.cam)));
 // Coach mode: watch each snap from your own end until you pick a camera.
-let autoCam = true;
-function setCamQuiet(c) { cam = c; document.querySelectorAll('[data-cam]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.cam === c))); }
+let autoCam = true, userCam = 'qb';
+function setCamQuiet(c) { if (c !== cam) snapCam = true; cam = c; pressCam(c); }
 $('play').addEventListener('click', () => { if (tNow >= dur()) tNow = 0; playing = !playing; endedAt = null; });
-$('again').addEventListener('click', () => { tNow = 0; playing = true; snapCam = true; endedAt = null; });
+$('again').addEventListener('click', () => {
+  // With a call up and the picture before the snap showing, Replay shows the last snap again.
+  if (COACH && cur && cur.i < 0) { const a = animated(); if (a.length) loadPlay(a[a.length - 1]); return; }
+  tNow = 0; playing = true; snapCam = true; endedAt = null;
+});
 const speeds = [1, 0.5, 0.25];
 $('speed').addEventListener('click', () => { speed = speeds[(speeds.indexOf(speed) + 1) % speeds.length]; $('speed').textContent = speed === 1 ? '1×' : speed === 0.5 ? '½×' : '¼×'; });
 $('scrub').addEventListener('input', e => { tNow = e.target.value / 1000 * dur(); playing = false; endedAt = null; });
@@ -756,7 +810,7 @@ addEventListener('keydown', e => {
   else if (e.key === 'ArrowRight') step(1);
   else if (e.key === 'ArrowLeft') step(-1);
   else if (e.key === 'l' || e.key === 'L') toggleList();
-  const n = '123456'.indexOf(e.key); if (n >= 0) setCam(Object.keys(cams)[n]);
+  const n = '123456'.indexOf(e.key); if (n >= 0) pickCam(Object.keys(cams)[n]);
 });
 let idleT = null; const dock = document.querySelector('.dock'); const wake = () => { dock.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => dock.classList.add('idle'), 2500); }; ['pointermove', 'pointerdown', 'keydown'].forEach(ev => addEventListener(ev, wake)); wake();
 
@@ -784,7 +838,7 @@ function buildList() {
 // The server runs the game and stops whenever it needs a call. Each poll
 // brings the plays since the last one: the person's own snaps are animated in
 // turn, the AI's in between are listed on the call sheet. Then the sheet asks.
-const C = { id: null, seat: '', team: null, version: -1, snap: null, seen: 0, queue: [], drain: null, live: false, recent: [], answered: 0, notice: '' };
+const C = { id: null, seat: '', team: null, version: -1, snap: null, seen: 0, queue: [], drain: null, live: false, recent: [], answered: 0, notice: '', asking: false, view: null, mode: null };
 window.__coach = { version: -1, kind: null, done: false, answered: 0, final: null, error: '', started: false, invite: '', waiting: '' };
 const MODE_TEXT = { coach: 'Every snap', key_moments: 'Key moments', sim: 'Sim it' };
 const TEAMS_SETUP = [['HAR', 'Harbor', '#0f6f80'], ['RDG', 'Ridge', '#b3202a']];
@@ -880,7 +934,9 @@ function status(s) {
   if (s.notice && s.notice !== C.notice) { C.notice = s.notice; C.noticeUntil = performance.now() + 5000; }
   if (!text && C.notice && performance.now() < (C.noticeUntil || 0)) text = C.notice;
   $('status').textContent = text; $('status').hidden = !text; window.__coach.waiting = text;
-  const sel = $('modeSel'); sel.hidden = false; sel.value = s.mode;
+  // A mode you just changed shows until the server's own view catches up with it.
+  if (C.mode && s.mode === C.mode) C.mode = null;
+  const sel = $('modeSel'); sel.hidden = false; sel.value = C.mode || s.mode;
   const pr = $('proposal'), p = s.proposal;
   if (p && p.by !== s.team) {
     if (pr.dataset.mode !== p.mode) {
@@ -897,8 +953,16 @@ function status(s) {
   else { pr.hidden = true; pr.dataset.mode = ''; }
 }
 $('modeSel').addEventListener('change', async e => {
-  const r = await post(`/api/live/${encodeURIComponent(C.id)}/mode`, { seat: C.seat, mode: e.target.value });
-  if (!r.ok && C.snap) e.target.value = C.snap.mode;
+  const mode = e.target.value;
+  const r = await post(`/api/live/${encodeURIComponent(C.id)}/mode`, { seat: C.seat, mode });
+  if (!r.ok) { if (C.snap) e.target.value = C.mode || C.snap.mode; return; }
+  // Against the AI it changes at once (from the next snap); a friend has to agree first.
+  if (C.snap && !C.snap.opponent.person) {
+    C.mode = mode; C.snap.mode = mode;
+    C.notice = `Mode changed to ${MODE_TEXT[mode].toLowerCase()}, from the next snap.`; C.noticeUntil = performance.now() + 5000;
+    $('status').textContent = C.notice; $('status').hidden = false;
+    setTimeout(() => { if ($('status').textContent === C.notice && performance.now() >= C.noticeUntil) $('status').hidden = true; }, 5100);
+  }
 });
 function take(s) {
   C.snap = s; C.version = s.version; window.__coach.version = s.version;
@@ -920,7 +984,10 @@ function watchNew() {
   if (!C.queue.length) { if (!cur && GAME.plays.length) loadPlay(GAME.plays.length - 1); return Promise.resolve(); }
   return new Promise(resolve => { C.drain = resolve; $('skip').hidden = false; loadPlay(C.queue.shift()); });
 }
-$('skip').addEventListener('click', () => { C.queue = []; endedAt = null; nextQueued(); });
+$('skip').addEventListener('click', () => { C.queue = []; endedAt = null; ++loadSeq; nextQueued(); });
+// Check in with the server while replays play and while you think, so a
+// game against a friend knows you're still here.
+setInterval(() => { if (C.id && C.seat && window.__coach.started && !window.__coach.done) post(`/api/live/${encodeURIComponent(C.id)}/here`, { seat: C.seat }).catch(() => {}); }, 5000);
 async function coachLoop() {
   try {
     let s = C.snap;
@@ -985,7 +1052,8 @@ function sheet(kind, sit, groups, prompt, note, choose, extra) {
   const k = document.createElement('span'); k.className = 'k'; k.textContent = kind; h.appendChild(k);
   const s = document.createElement('span'); s.className = 's'; s.textContent = sit; h.appendChild(s);
   if (prompt && prompt.info.trigger) { const tg = document.createElement('span'); tg.className = 'trig'; tg.textContent = prompt.info.trigger; h.appendChild(tg); }
-  el.appendChild(h);
+  if (prompt) { const fb = document.createElement('button'); fb.className = 'fold'; fb.id = 'fold'; fb.addEventListener('click', () => foldCall(!el.classList.contains('min'))); h.appendChild(fb); }
+  el.appendChild(h); el.classList.remove('min'); foldLabel();
   if (note) { const n = document.createElement('div'); n.className = 'note'; n.textContent = note; el.appendChild(n); }
   if (prompt && (prompt.kind === 'offense' || prompt.kind === 'defense') && C.recent.length) {
     const rc = document.createElement('div'); rc.className = 'recent'; rc.setAttribute('aria-label', 'Since your last call');
@@ -1003,16 +1071,26 @@ function sheet(kind, sit, groups, prompt, note, choose, extra) {
   if (extra) el.appendChild(extra);
   el.hidden = false; $('caption').hidden = true;
 }
+function foldLabel() { const fb = $('fold'); if (fb) { const min = $('call').classList.contains('min'); fb.textContent = min ? 'Show call' : 'Hide'; fb.setAttribute('aria-expanded', String(!min)); } }
+function foldCall(min) {
+  // Folded, the call sheet is one line, so a replay can be watched; unfolded,
+  // the picture before the snap comes back.
+  const el = $('call'); if (el.hidden) return;
+  el.classList.toggle('min', min); foldLabel();
+  if (!min && C.asking && C.view && (!cur || cur.i >= 0)) { C.view(); C.live = true; }
+}
 function ask(p) {
-  C.live = true;
+  C.live = true; C.asking = true;
   window.__coach.kind = p.kind;
-  if (p.info.lineup) showLineup(p.info.lineup, p);
+  // A penalty is decided over the play that drew it: the view stays put.
+  C.view = p.info.lineup ? () => showLineup(p.info.lineup, p) : p.kind === 'penalty' ? null : () => showSpot(p);
+  if (C.view) C.view();
   return new Promise(resolve => {
     let tempo = p.hint_tempo || 'normal';
     const first = p.default || p.hint;
     let tick = null;
     const done = choice => {
-      clearInterval(tick); $('call').hidden = true; $('caption').hidden = false; C.live = false; window.__coach.kind = null; removeEventListener('keydown', onKey);
+      clearInterval(tick); $('call').hidden = true; $('call').classList.remove('min'); $('caption').hidden = false; C.live = false; C.asking = false; C.view = null; window.__coach.kind = null; removeEventListener('keydown', onKey);
       resolve(choice === null ? null : p.tempo ? { choice, tempo } : { choice });
     };
     const onKey = e => { if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); done(first); } };
@@ -1051,7 +1129,7 @@ function ask(p) {
       // The server's play clock: when it runs out, the call is made for you.
       const total = p.time_left, ends = performance.now() + total * 1000;
       const bar = document.createElement('div'); bar.className = 'clockbar'; $('call').prepend(bar);
-      const left = document.createElement('span'); left.className = 'left'; $('call').querySelector('header').appendChild(left);
+      const left = document.createElement('span'); left.className = 'left'; $('call').querySelector('header').insertBefore(left, $('fold'));
       const show = () => {
         const sec = Math.max(0, (ends - performance.now()) / 1000);
         bar.style.transform = `scaleX(${total ? sec / total : 0})`; bar.classList.toggle('low', sec <= 5);
@@ -1068,7 +1146,11 @@ function showLineup(R, p) {
   const i = p.info, offense = i.possession;
   const meta = { index: -1, quarter: i.quarter, clock: i.clock, team: offense, down: i.down, distance: i.distance, ball_on: i.ball_on, play_type: 'pass', text: '', score_before: i.score, score_after: i.score, has_replay: false };
   ++loadSeq; clearFigures();
-  cur = { i: -1, meta, R, track: buildTrack(R, meta), lineupCam: p.team === offense ? 'qb' : R.lineup === 'huddle' ? 'huddle' : 'def' };
+  // Lined up, All-22 is the one view with every player in it; a huddle is
+  // shown from close behind it.
+  const huddle = R.lineup === 'huddle';
+  cur = { i: -1, meta, R, track: buildTrack(R, meta), lineupCam: huddle ? (p.team === offense ? 'ownHuddle' : 'huddle') : null };
+  if (huddle) pressCam(null); else setCamQuiet('all22');
   figs = R.players.map(q => makePlayer(q, q.team === 0 ? offense : 1 - offense));
   WX.wind = [0, 0];
   fieldG.rotation.y = offense === 0 ? 0 : PI;
@@ -1076,6 +1158,24 @@ function showLineup(R, p) {
   fdLine.position.z = Math.min(100, meta.ball_on + meta.distance); fdLine.visible = meta.ball_on + meta.distance < 100;
   tNow = 0; playing = true; snapCam = true; endedAt = null;
   window.__viewer.lineup = R.lineup;
+  beforeSnapButtons();
+}
+// Before the snap, Prev and Replay go back over the plays so far.
+function beforeSnapButtons() { $('prev').disabled = !animated().length; $('next').disabled = true; document.querySelectorAll('.it.on').forEach(el => el.classList.remove('on')); }
+function showSpot(p) {
+  // No picture of the players for this call (a kickoff, a try, or the
+  // defense calling blind): the camera goes to the ball where it sits.
+  const i = p.info, offense = i.possession ?? p.team, scrim = i.phase === 'scrimmage';
+  const meta = { index: -1, quarter: i.quarter, clock: i.clock, team: offense, down: scrim ? i.down : 0, distance: i.distance, ball_on: i.ball_on, play_type: '', text: '', score_before: i.score, score_after: i.score, has_replay: false };
+  ++loadSeq; clearFigures();
+  cur = { i: -1, meta, R: null, track: null, spot: true };
+  fieldG.rotation.y = offense === 0 ? 0 : PI;
+  losLine.position.z = meta.ball_on; losLine.visible = scrim;
+  fdLine.position.z = Math.min(100, meta.ball_on + meta.distance); fdLine.visible = scrim && meta.ball_on + meta.distance < 100;
+  setCamQuiet(autoCam ? (p.team === offense ? 'qb' : 'def') : userCam);
+  tNow = 0; playing = false; snapCam = true; endedAt = null;
+  window.__viewer.lineup = 'spot';
+  beforeSnapButtons();
 }
 function liveHud() {
   const st = C.snap && C.snap.state; if (!st) return;

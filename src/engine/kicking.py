@@ -963,6 +963,8 @@ class PuntSim(KickPlaySim):
         if i == self.returner:
             return self._decide_returner(here)
         if self.phase == "loose":
+            if self.team[i] == DEFENSE and not self.blocked:
+                return self._clear_of_ball(i, here)
             return self._chase_ball(i)
         if self.team[i] == OFFENSE:
             if i in self.gunners:
@@ -983,6 +985,21 @@ class PuntSim(KickPlaySim):
         if before and i in self.holdup:
             return here + np.array([-0.5, 0.0]), 0.4
         return self._set_wall(i, here)
+
+    CLEAR = 4.0  # yards the return team keeps from a punt let go
+
+    def _clear_of_ball(self, i: int, here: np.ndarray) -> tuple[np.ndarray, float]:
+        """A punt the returner lets bounce is the kicking team's to down, and
+        any touch by the return team makes it a live ball: they get away
+        from it and stay away."""
+        bx, by, _ = self.ball.position(self.t + 0.3)
+        away = here - np.array([bx, by])
+        d = math.hypot(*away)
+        if d >= self.CLEAR:
+            return here, 0.0
+        if d < 1e-6:
+            away, d = np.array([1.0, 0.0]), 1.0
+        return np.array([bx, by]) + away / d * (self.CLEAR + 1.0), 0.8
 
     def _decide_gunner(self, i: int, here: np.ndarray) -> tuple[np.ndarray, float]:
         if self.phase == "snap":
@@ -1202,6 +1219,19 @@ class PuntSim(KickPlaySim):
             else:
                 hi = mid
         return (lo + hi) / 2
+
+    def _record(self) -> None:
+        super()._record()
+        # From the catch to the kick the ball is in the punter's hands, held
+        # out in front of him as he steps into the punt.
+        if (
+            self.phase == "snap"
+            and not self.fake
+            and self.t >= getattr(self, "catch_t", 99.0)
+        ):
+            x, y = self.pos[self.punter]
+            f = self.replay.frames[-1]
+            f.ball = (round(float(x) + 0.5, 2), round(float(y), 2), 1.0)
 
     def _returner_decides(self) -> None:
         """Field it or let it go: a ball coming down inside his 10, or one he

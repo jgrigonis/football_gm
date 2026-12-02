@@ -199,3 +199,38 @@ def test_the_wind_carries_a_punt():
     calm, behind, facing = carry((0.0, 0.0)), carry((4.0, 0.0)), carry((-4.0, 0.0))
     assert behind[0] > calm[0] + 3 and facing[0] < calm[0] - 3
     assert carry((0.0, 4.0))[1] > 2  # a crosswind drifts it
+
+
+def test_the_return_team_stays_clear_of_a_punt_let_go():
+    """Nobody on the return team gets near enough to touch it; now and then
+    a bounce comes at one of them."""
+    seen = close = 0
+    for seed in range(100):
+        sim, r, replay = punt(55, seed)
+        texts = [text for _, text in sim.events]
+        if "Let it bounce" not in texts or sim.blocked or sim.muffed:
+            continue
+        let_go = next(t for t, text in sim.events if text == "Let it bounce")
+        seen += 1
+        nearest = 99.0
+        for f in replay.frames:
+            if f.t < let_go + 0.8:
+                continue  # time to react
+            bx, by, _ = f.ball
+            for i in sim.unit(1):
+                if i != sim.returner:
+                    x, y = f.positions[2 * i], f.positions[2 * i + 1]
+                    nearest = min(nearest, float(np.hypot(x - bx, y - by)))
+        assert nearest > 0.8, seed
+        close += nearest < 1.5
+    assert seen >= 20 and close <= seen * 0.15
+
+
+def test_the_punter_has_the_ball_in_his_hands_until_he_kicks():
+    sim, r, replay = punt(30, 1)
+    kick = next(t for t, text in sim.events if text == "Punt away")
+    p = sim.punter
+    for f in replay.frames:
+        if 0.8 <= f.t < kick:
+            x = f.positions[2 * p]
+            assert 0.3 < f.ball[0] - x < 0.7  # just in front of him

@@ -191,8 +191,41 @@ def test_key_moments_only_asks_when_a_trigger_fires():
     calls = [p for p in asked if p.kind in ("offense", "defense")]
     assert calls and all(p.info["trigger"] for p in calls)
     fourth = play(mode=Mode.KEY_MOMENTS, triggers=[Trigger.FOURTH_DOWN])[1]
-    downs = [p.info["down"] for p in fourth if p.kind in ("offense", "defense")]
-    assert downs and set(downs) == {4}
+    calls = [p for p in fourth if p.kind in ("offense", "defense")]
+    # Handed the game on a 4th down, the rest of that drive comes too.
+    assert any(p.info["down"] == 4 for p in calls)
+    for p in calls:
+        fresh = p.info["down"] == 4 and p.info["phase"] == "scrimmage"
+        assert (
+            p.info["trigger"] == "4th down"
+            if fresh
+            else p.info["trigger"].endswith("still yours this drive")
+        )
+
+
+def test_key_moments_keeps_the_drive_with_the_person():
+    """Handed a drive on 4th down, it stays theirs until the ball changes
+    hands: a conversion keeps them calling, through the try after a score."""
+
+    def answer(p, game):
+        if p.kind == "offense" and p.tempo and p.info["down"] == 4:
+            return Answer("Power", "normal")  # go for it
+        return None
+
+    for seed in range(1, 8):
+        _, asked, _ = play(
+            answer, mode=Mode.KEY_MOMENTS, triggers=[Trigger.FOURTH_DOWN], seed=seed
+        )
+        offense = [p for p in asked if p.kind == "offense"]
+        after = [
+            p
+            for k, p in enumerate(offense)
+            if k and offense[k - 1].info["down"] == 4 and p.info["down"] == 1
+        ]
+        if after:
+            assert after[0].info["trigger"].endswith("still yours this drive")
+            return
+    pytest.fail("no 4th down converted in seven games")
 
 
 def test_turning_off_the_line_skips_audibles_and_shifts():
