@@ -1,5 +1,7 @@
 // Plays a full game against the AI in the browser, through the call sheet.
 //
+// Only for testing the page; playing a game needs none of this.
+//   cd scripts/browser && npm run setup          # once: Playwright and its Chromium
 //   uv run uvicorn src.api.main:app --port 8765 &
 //   node scripts/browser/coach_game.mjs http://localhost:8765 [mode] [shots-dir]
 //   (mode: coach, key_moments or sim)
@@ -11,7 +13,13 @@
 import { createRequire } from 'node:module';
 
 // Resolved like require(), so a globally installed Playwright is found too.
-const { chromium } = createRequire(import.meta.url)('playwright');
+let chromium;
+try {
+  ({ chromium } = createRequire(import.meta.url)('playwright'));
+} catch {
+  console.error('This check needs Playwright, which playing the game does not.\nInstall it once with:  cd scripts/browser && npm run setup');
+  process.exit(2);
+}
 
 const base = process.argv[2] || 'http://localhost:8765';
 const mode = process.argv[3] || 'coach';

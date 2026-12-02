@@ -1,0 +1,13 @@
+{
+  "name": "football-gm-browser-checks",
+  "private": true,
+  "description": "Headless browser checks for the football_gm pages. Not needed to play.",
+  "type": "module",
+  "scripts": {
+    "setup": "npm install && npx playwright install chromium",
+    "coach-game": "node coach_game.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.50.0"
+  }
+}

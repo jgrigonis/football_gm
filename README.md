@@ -54,7 +54,14 @@ uv run python -m src.engine       # 300 play-engine pass plays: summary stats
 uv run python -m src.engine --game        # a full game of play-engine pass plays
 uv run python -m src.engine --play Smash --coverage "Cover 3" --replay play.json
 uv run python -m src.web.export --seed 7 --out game.html   # one-file viewer with a game baked in
-node scripts/browser/coach_game.mjs http://localhost:8100 coach   # plays a full coached game in a headless browser
+```
+
+Playing needs only the server above. The headless browser check that plays
+a whole coached game through `/coach` needs Node and Playwright, once:
+
+```bash
+cd scripts/browser && npm run setup    # installs Playwright and its Chromium
+node scripts/browser/coach_game.mjs http://localhost:8100 coach   # from the repo root, server running
 ```
 
 The dev server runs on port 8100 (`API_PORT` in `.env`), since 8000 is often
