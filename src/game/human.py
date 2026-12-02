@@ -340,6 +340,7 @@ class HumanCoach:
             "personnel": offense.personnel,
             "tempo": offense.tempo.value,
             "locked_front": locked,
+            "lineup": _lineup(game, offense),
         }
         hint_id = (
             hint.play_name
@@ -386,7 +387,11 @@ class HumanCoach:
         }
         options = [stay, *(_play_option(p) for p in picks)]
         hint = _audible_hint(play, picks, call.front)
-        info = self._situation(game, team) | {"front": call.front, "called": play.name}
+        info = self._situation(game, team) | {
+            "front": call.front,
+            "called": play.name,
+            "lineup": _lineup(game, offense, defense),
+        }
         answer = self.ask(Prompt("audible", team, options, hint.name, info=info))
         new = next((p for p in [play, *picks] if p.name == answer.choice), play)
         if new is play:
@@ -425,6 +430,7 @@ class HumanCoach:
         info = self._situation(game, team) | {
             "formation": play.formation if play else "",
             "personnel": offense.personnel,
+            "lineup": _lineup(game, offense, defense),
         }
         answer = self.ask(Prompt("shift", team, options, call.name, info=info))
         if answer.choice in {o["id"] for o in options}:
@@ -466,6 +472,12 @@ class HumanCoach:
             if answer.choice in ("accept", "decline")
             else hint
         )
+
+
+def _lineup(game, offense, defense=None) -> dict | None:
+    """The picture before the snap, when the resolver can draw one."""
+    draw = getattr(game.resolver, "lineup", None)
+    return draw(game, offense, defense) if draw else None
 
 
 def _ordinal(n: int) -> str:

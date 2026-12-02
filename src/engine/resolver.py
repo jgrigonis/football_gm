@@ -5,6 +5,8 @@ goals), every try and every free kick (kickoffs, onside and safety kicks)
 runs in the play engine.
 """
 
+import math
+
 import numpy as np
 
 from src.engine.conditions import CALM, PlayConditions
@@ -14,7 +16,10 @@ from src.engine.rungame import RunPlaySim
 from src.engine.kicking import FieldGoalSim, PuntSim
 from src.engine.kickoff import KickoffSim
 from src.engine.situational import KNEEL, SPIKE, ClockPlaySim
-from src.engine.defense import DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME
+from src.engine.defense import DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME, set_defense
+from src.engine.engine import DT
+from src.engine.formations import mirrored
+from src.engine.replay import Frame, Replay, player_rows
 from src.engine.plays import (
     BASE_PASS_PLAYS,
     PASS_PLAYS_BY_NAME,
@@ -57,6 +62,10 @@ class PlayEngineResolver:
         # The last snap's setup (play, call, lineups, weather), for the
         # harvest that fits the fast engine.
         self.last: dict = {}
+        # A snap shown before it's run (see ``lineup``) keeps the side of the
+        # field it was shown on: (events in the game when shown, mirrored).
+        self._shown: tuple[int, bool] | None = None
+        self._show_rng = np.random.default_rng([seed, 99])
 
     def resolve(self, game, offense: OffenseCall, defense: DefenseCall) -> PlayResult:
         conditions, locked = self._before(game, offense)
@@ -111,6 +120,9 @@ class PlayEngineResolver:
             "defense": args[2],
         }
         mirror = bool(self.rng.integers(2))
+        if self._shown is not None and self._shown[0] == len(game.events):
+            mirror = self._shown[1]
+        self._shown = None
         if clock_play:
             sim = ClockPlaySim(kind.value, *args, mirror=mirror)
         else:
@@ -131,6 +143,70 @@ class PlayEngineResolver:
         if two_point:
             return _try_result(result, 100 - ball_on)
         return result
+
+    def lineup(
+        self, game, offense: OffenseCall, defense: DefenseCall | None = None
+    ) -> dict | None:
+        """What the other side sees before the snap, as a one-frame replay
+        for the viewer: the offense's personnel in the huddle (no defensive
+        call yet), or both sides lined up (with it). The snap is then run
+        from the same side of the field it was shown on."""
+        s = game.state
+        play = RUN_PLAYS_BY_NAME.get(offense.play_name) or PASS_PLAYS_BY_NAME.get(
+            offense.play_name
+        )
+        if play is None or s.phase != Phase.SCRIMMAGE:
+            return None
+        key = len(game.events)
+        if self._shown is None or self._shown[0] != key:
+            self._shown = (key, bool(self._show_rng.integers(2)))
+        spots = mirrored(play.form.spots) if self._shown[1] else play.form.spots
+        o = self.rosters[s.possession].chart.offense(
+            play.form.spots, *self.fitness.bench(s.possession)
+        )
+        slots, teams, players, xy = [], [], [], []
+        for slot, at in spots.items():
+            slots.append(slot), teams.append(0), players.append(o.players[slot])
+            xy.append(at)
+        call = DEFENSE_CALLS_BY_NAME.get(defense.play_name) if defense else None
+        if call is None:
+            # The huddle, eight yards back: who's in, not how they'll line up.
+            n = len(xy)
+            xy = [
+                (
+                    -8 + 2.2 * math.cos(2 * math.pi * k / n),
+                    2.2 * math.sin(2 * math.pi * k / n),
+                )
+                for k in range(n)
+            ]
+        else:
+            d = self.rosters[s.defense].chart.defense(
+                call.front, *self.fitness.bench(s.defense)
+            )
+            for slot, at in set_defense(call, spots).spots.items():
+                slots.append(slot), teams.append(1), players.append(d.players[slot])
+                xy.append(at)
+        replay = Replay(
+            dt=DT,
+            ball_on=s.ball_on,
+            play="",
+            coverage="",
+            players=player_rows(slots, teams, players),
+            frames=[
+                Frame(
+                    0.0,
+                    [float(v) for p in xy for v in p],
+                    [0] * len(xy),
+                    (0.0, 0.0, 0.0),
+                    -1,
+                )
+            ],
+            personnel=play.form.personnel,
+            front=call.front if call else "",
+        )
+        out = replay.to_dict()
+        out["lineup"] = "lined_up" if call else "huddle"
+        return out
 
     def _after(self, game, result: PlayResult, c: PlayConditions, returned=False):
         """Charge the snap to everyone's legs and note who got hurt."""
