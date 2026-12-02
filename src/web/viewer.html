@@ -229,12 +229,23 @@ function buildTrack(R, meta) {
   let aim = null;
   if (throwT !== null) { let last = null; for (const f of F) if (f.c < 0 && f.t > throwT) last = f; if (last) aim = [-last.ball[1], LOS + last.ball[0]]; }
   const x = [], z = [], vx = [], vz = [], face = [], st = [], dist = [], state = [];
-  for (let i = 0; i < n; i++) { x[i] = wx(0, i); z[i] = wz(0, i); vx[i] = vz[i] = 0; face[i] = P[i].team ? PI : 0; st[i] = 0; dist[i] = 0; state[i] = 'stance'; }
+  const huddle = R.lineup === 'huddle';
+  let hx = 0, hz = 0; if (huddle) { for (let i = 0; i < n; i++) { hx += wx(0, i) / n; hz += wz(0, i) / n; } }
+  for (let i = 0; i < n; i++) {
+    x[i] = wx(0, i); z[i] = wz(0, i); vx[i] = vz[i] = 0; st[i] = 0; dist[i] = 0;
+    face[i] = huddle ? Math.atan2(hx - x[i], hz - z[i]) : P[i].team ? PI : 0;
+    state[i] = huddle ? 'stand' : 'stance';
+  }
   const ticks = [];
   const setS = (i, s) => { if (state[i] !== s) { state[i] = s; st[i] = 0; } };
   const push = ball => ticks.push({ p: P.map((_, i) => [x[i], z[i], face[i], SI[state[i]], st[i], dist[i], hyp(vx[i], vz[i])]), ball });
   // stance before the snap
   for (let k = 0; k < PRE; k++) { push({ m: 'free', x: 0, y: 0.12, z: LOS }); for (let i = 0; i < n; i++) st[i] += dt; }
+  if (R.lineup) {
+    // Before the snap (coach mode): hold the picture, nothing runs.
+    const end = (ticks.length - 1) * dt;
+    return { ticks, dt, dur: end, pre: end, whistle: end, throwT: null, events: [] };
+  }
   let caughtBy = -1, holder = qb, holdSince = 0, deadAt = null, deadY = 0;
   for (let j = 0; j < F.length; j++) {
     const f = F[j], t = f.t, c = f.c, j0 = Math.max(0, j - 1), j1 = Math.min(F.length - 1, j + 1), span = Math.max(1, j1 - j0) * dt;
@@ -609,7 +620,9 @@ const cams = {
   tv: (b, L) => [[-33, 12, b.z + 1], [b.x * 0.4, 0.5, b.z + 2], 36],
   all22: (b, L) => [[0, 34, b.z - 22], [0, 0, b.z + 9], 50],
   chase: (b, L) => [[b.x - 2, 4.2, b.z - 8.5], [b.x, 1.2, b.z + 4], 44],
-  close: (b, L) => [[b.x - 2.2, 1.6, b.z + 2.2], [b.x, 1.15, b.z], 38]
+  close: (b, L) => [[b.x - 2.2, 1.6, b.z + 2.2], [b.x, 1.15, b.z], 38],
+  // The offense's huddle from behind the defense, tilted so it sits above the call sheet.
+  huddle: (b, L) => [[0, 6, b.z + 12], [0, -6, b.z - 8], 50]
 };
 let cam = 'qb', tNow = 0, playing = true, speed = 1, lastMs = null, snapCam = true, auto = true, endedAt = null, loadSeq = 0;
 const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
@@ -671,7 +684,7 @@ function frame(ms) {
   if (COACH) { if (endedAt !== null && ms - endedAt > 900) { endedAt = null; nextQueued(); } }
   else if (auto && endedAt !== null && ms - endedAt > 1400) { endedAt = null; step(1); }
   const b = draw(tNow);
-  const [pos, look, fov] = cams[cur.track ? cam : 'all22'](b, cur.meta.ball_on);
+  const [pos, look, fov] = cams[cur.track ? cur.lineupCam || cam : 'all22'](b, cur.meta.ball_on);
   const k = snapCam ? 1 : 1 - Math.exp(-dt * 4);
   camPos.lerp(new THREE.Vector3(...pos), k); camLook.lerp(new THREE.Vector3(...look), k);
   // A tall phone screen needs a wider lens to keep the play in frame.
@@ -683,7 +696,7 @@ function frame(ms) {
   renderer.render(scene, camera);
   hud();
 }
-const setCam = c => { cam = c; snapCam = true; document.querySelectorAll('[data-cam]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.cam === c))); window.__viewer.cam = c; };
+const setCam = c => { cam = c; snapCam = true; if (cur) cur.lineupCam = null; document.querySelectorAll('[data-cam]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.cam === c))); window.__viewer.cam = c; };
 document.querySelectorAll('[data-cam]').forEach(btn => btn.addEventListener('click', () => setCam(btn.dataset.cam)));
 $('play').addEventListener('click', () => { if (tNow >= dur()) tNow = 0; playing = !playing; endedAt = null; });
 $('again').addEventListener('click', () => { tNow = 0; playing = true; snapCam = true; endedAt = null; });
@@ -826,9 +839,16 @@ function situation(i) {
   const t = GAME.teams;
   return `${qtrText(i.quarter)} ${clockText(i.clock)} · ${t[0].abbrev} ${i.score[0]}, ${t[1].abbrev} ${i.score[1]}${on}`;
 }
+const personnelText = code => {
+  // "11" is one back and one tight end, so three receivers.
+  if (!/^\d\d$/.test(code || '')) return 'their personnel';
+  const rb = +code[0], te = +code[1], wr = 5 - rb - te;
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  return `${code} personnel (${n(rb, 'back', 'backs')}, ${n(te, 'tight end', 'tight ends')}, ${n(wr, 'receiver', 'receivers')})`;
+};
 function noteFor(p) {
   const i = p.info, them = abbr(1 - p.team);
-  if (p.kind === 'defense') return `${them} come out in ${i.personnel || '?'} personnel${i.tempo === 'hurry' ? ', hurrying' : ''}.${i.locked_front ? ` No time to sub: you stay in ${i.locked_front}.` : ''}`;
+  if (p.kind === 'defense') return `${them} come out in ${personnelText(i.personnel)}${i.tempo === 'hurry' ? ', hurrying' : ''}.${i.locked_front ? ` No time to sub: you stay in ${i.locked_front}.` : ''}`;
   if (p.kind === 'audible') return `You called ${i.called}. ${them} show ${i.front}. Check to another play from the same formation?`;
   if (p.kind === 'shift') return `${them} line up in ${i.formation} (${i.personnel} personnel). Rotate the coverage?`;
   if (p.kind === 'penalty') return 'Flag on the play.';
@@ -869,6 +889,7 @@ function sheet(kind, sit, groups, prompt, note, choose, extra) {
 function ask(p) {
   C.live = true;
   window.__coach.kind = p.kind;
+  if (p.info.lineup) showLineup(p.info.lineup, p);
   return new Promise(resolve => {
     let tempo = p.hint_tempo || 'normal';
     const done = choice => { $('call').hidden = true; $('caption').hidden = false; C.live = false; window.__coach.kind = null; removeEventListener('keydown', onKey); resolve(p.tempo ? { choice, tempo } : { choice }); };
@@ -899,6 +920,21 @@ function ask(p) {
     go.addEventListener('click', () => { if (p.tempo) tempo = p.hint_tempo || tempo; done(p.hint); }); foot.appendChild(go);
     sheet(KIND_TEXT[p.kind] || p.kind, situation(p.info), groups, p, noteFor(p), done, foot);
   });
+}
+function showLineup(R, p) {
+  // What the person sees before the snap: the offense's personnel in the
+  // huddle, or both sides lined up. Seen from the person's own side.
+  const i = p.info, offense = i.possession;
+  const meta = { index: -1, quarter: i.quarter, clock: i.clock, team: offense, down: i.down, distance: i.distance, ball_on: i.ball_on, play_type: 'pass', text: '', score_before: i.score, score_after: i.score, has_replay: false };
+  ++loadSeq; clearFigures();
+  cur = { i: -1, meta, R, track: buildTrack(R, meta), lineupCam: p.team === offense ? 'qb' : R.lineup === 'huddle' ? 'huddle' : 'def' };
+  figs = R.players.map(q => makePlayer(q, q.team === 0 ? offense : 1 - offense));
+  WX.wind = [0, 0];
+  fieldG.rotation.y = offense === 0 ? 0 : PI;
+  losLine.position.z = meta.ball_on; losLine.visible = true;
+  fdLine.position.z = Math.min(100, meta.ball_on + meta.distance); fdLine.visible = meta.ball_on + meta.distance < 100;
+  tNow = 0; playing = true; snapCam = true; endedAt = null;
+  window.__viewer.lineup = R.lineup;
 }
 function liveHud() {
   const st = C.snap && C.snap.state; if (!st) return;

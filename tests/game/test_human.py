@@ -233,3 +233,34 @@ def test_the_persons_snaps_play_out_in_full_and_the_rest_go_fast():
     fourth = [e for e in plays if e.down == 4]
     assert fourth and all(e.replay is not None for e in fourth)
     assert sum(e.replay is not None for e in plays) < len(plays) / 2
+
+
+def test_the_other_side_is_shown_before_the_snap_and_the_snap_matches():
+    shown = []
+
+    def answer(p, game):
+        if p.kind in ("defense", "shift"):
+            shown.append((p.kind, len(game.events), p.info["lineup"]))
+        return None
+
+    game, _, _ = play(
+        answer, team=1, resolver=ModalResolver(5, watched=lambda game: True), seed=5
+    )
+    huddles = [lu for kind, _, lu in shown if kind == "defense"]
+    assert huddles and all(lu["lineup"] == "huddle" for lu in huddles)
+    assert all(len(lu["players"]) == 11 for lu in huddles)
+    lined = [(n, lu) for kind, n, lu in shown if kind == "shift"]
+    assert lined and all(len(lu["players"]) == 22 for _, lu in lined)
+    matched = 0
+    for n, lu in lined:
+        snap = next(e for e in game.events[n:] if e.kind == EventKind.PLAY)
+        if snap.replay is None or snap.replay.dead_ball:
+            continue
+        assert snap.replay.frames[0].positions[:22] == pytest.approx(
+            lu["frames"][0]["p"][:22]
+        )
+        assert [p["slot"] for p in snap.replay.players] == [
+            p["slot"] for p in lu["players"]
+        ]
+        matched += 1
+    assert matched > 10
