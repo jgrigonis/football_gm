@@ -39,6 +39,8 @@ body{background:var(--bg);color:var(--ink);font:15px/1.4 Barlow,system-ui,sans-s
 #banner .sub{font-size:16px;color:var(--quiet);font-weight:600}
 .dock{position:fixed;right:max(16px,env(safe-area-inset-right,0px));top:calc(12px + env(safe-area-inset-top,0px));width:min(450px,calc(100% - 32px));display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px;transition:opacity .4s}
 .dock.idle{opacity:.4}
+/* Before the snap there is no play to scrub through: only Replay (the last snap) stays. */
+.dock.presnap #play,.dock.presnap #speed,.dock.presnap #scrub,.dock.presnap #time{display:none}
 .dock:hover,.dock:focus-within{opacity:1}
 .row{display:flex;flex-wrap:wrap;gap:4px;align-items:center;flex:1 1 100%}
 button{font:600 13px Barlow,sans-serif;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:7px;padding:0 9px;height:32px;cursor:pointer;white-space:nowrap}
@@ -723,6 +725,7 @@ async function loadPlay(i) {
   $('pc').textContent = R ? (R.coverage ? `${R.play} vs ${R.coverage}` : R.play) : (KICKS[meta.play_type] || meta.play_type);
   $('ev').textContent = R || COACH ? '' : 'Kicks are not animated yet';
   C.live = false;
+  document.querySelector('.dock').classList.remove('presnap');
   if (COACH && C.team !== null) setCamQuiet(autoCam ? (meta.team === C.team ? 'qb' : 'def') : userCam);
   // Going back over a play while a call is waiting: the call sheet folds down out of the way.
   if (COACH && C.asking) foldCall(true);
@@ -1161,7 +1164,7 @@ function showLineup(R, p) {
   beforeSnapButtons();
 }
 // Before the snap, Prev and Replay go back over the plays so far.
-function beforeSnapButtons() { $('prev').disabled = !animated().length; $('next').disabled = true; document.querySelectorAll('.it.on').forEach(el => el.classList.remove('on')); }
+function beforeSnapButtons() { document.querySelector('.dock').classList.add('presnap'); $('prev').disabled = !animated().length; $('next').disabled = true; document.querySelectorAll('.it.on').forEach(el => el.classList.remove('on')); }
 function showSpot(p) {
   // No picture of the players for this call (a kickoff, a try, or the
   // defense calling blind): the camera goes to the ball where it sits.
