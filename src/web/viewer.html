@@ -90,13 +90,22 @@ button[aria-pressed=true]{background:var(--gold);color:#1b1404;border-color:var(
 #call footer .lbl{color:var(--quiet);font-size:13px;margin-right:2px}
 #call .go{background:var(--gold);color:#1b1404;border-color:var(--gold)}
 #skip{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(60px + env(safe-area-inset-bottom,0px))}
-#setup{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);padding:16px;overflow-y:auto}
-#setup .card{width:min(460px,100%);padding:18px 20px;display:flex;flex-direction:column;gap:12px}
-#setup h1{margin:0;font:800 30px 'Barlow Condensed',sans-serif}
-#setup p{margin:0;color:var(--quiet);font-size:14px}
-#setup .grp{display:flex;flex-wrap:wrap;gap:6px}
-#setup .grp button{flex:1 1 0;height:auto;min-height:40px;white-space:normal;padding:6px 8px}
-#setup label{display:flex;gap:8px;align-items:center;font-size:14px}
+.cover{position:fixed;inset:0;display:grid;place-items:center;background:var(--bg);padding:16px;overflow-y:auto}
+.cover .card{width:min(460px,100%);padding:18px 20px;display:flex;flex-direction:column;gap:12px}
+.cover h1{margin:0;font:800 30px 'Barlow Condensed',sans-serif}
+.cover p{margin:0;color:var(--quiet);font-size:14px}
+.cover .grp{display:flex;flex-wrap:wrap;gap:6px}
+.cover .grp button{flex:1 1 0;height:auto;min-height:40px;white-space:normal;padding:6px 8px}
+.cover label{display:flex;gap:8px;align-items:center;font-size:14px}
+.cover input[type=text]{flex:1 1 200px;font:500 14px Barlow,sans-serif;color:var(--ink);background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:7px;height:36px;padding:0 8px}
+#call .clockbar{height:4px;background:var(--gold);transform-origin:left;transition:transform .25s linear}
+#call .clockbar.low{background:#e5534b}
+#call header .left{font:700 17px 'Barlow Condensed',sans-serif;font-variant-numeric:tabular-nums;margin-left:auto}
+#status{position:fixed;left:50%;transform:translateX(-50%);top:calc(64px + env(safe-area-inset-top,0px));padding:6px 14px;font:600 15px Barlow,sans-serif;max-width:calc(100% - 32px);text-align:center}
+#proposal{position:fixed;left:50%;transform:translateX(-50%);top:calc(104px + env(safe-area-inset-top,0px));padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;max-width:calc(100% - 32px);border-top:3px solid var(--gold)}
+#modeSel{font:600 13px Barlow,sans-serif;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:7px;height:32px;padding:0 6px}
+#modeSel option{background:#0b1418}
+@media(max-width:760px){#status{top:calc(150px + env(safe-area-inset-top,0px))}#proposal{top:calc(190px + env(safe-area-inset-top,0px))}}
 @media(max-width:600px){#call{max-height:66vh}#call .opts{grid-template-columns:repeat(2,minmax(0,1fr))}#call header .k{font-size:18px}}
 </style>
 
@@ -128,6 +137,9 @@ button[aria-pressed=true]{background:var(--gold);color:#1b1404;border-color:var(
     <button id="next" aria-label="Next play">Next &#9654;</button>
     <button id="auto" aria-pressed="true" title="Go on to the next play when one ends">Auto</button>
     <span class="grow"></span>
+    <select id="modeSel" hidden aria-label="Game mode (a change needs the other coach to agree)">
+      <option value="coach">Every snap</option><option value="key_moments">Key moments</option><option value="sim">Sim it</option>
+    </select>
     <button id="lst" aria-pressed="false" aria-controls="drawer">Play list</button>
   </div>
 </div>
@@ -140,20 +152,46 @@ button[aria-pressed=true]{background:var(--gold);color:#1b1404;border-color:var(
 
 <section id="call" class="glass" hidden aria-label="Your call" aria-live="polite"></section>
 <button id="skip" class="glass" hidden>Skip to your call</button>
-<div id="setup" hidden>
+<div id="setup" class="cover" hidden>
   <div class="card glass">
     <h1>Coach a game</h1>
-    <p>You call the plays for one club; the AI coaches the other. The AI's pick for every call is marked, so you can always go with it.</p>
+    <p>You call the plays for one club, against the AI or a friend. The AI's pick for every call is marked, so you can always go with it.</p>
     <div><p>Your club</p><div class="grp" id="suTeam"></div></div>
+    <div><p>Against</p><div class="grp" id="suOpp">
+      <button data-v="ai">The AI</button>
+      <button data-v="person" title="You get a link to send; the game starts when they join">A friend</button>
+    </div></div>
     <div><p>How much do you call?</p><div class="grp" id="suMode">
       <button data-v="coach" title="You call every snap">Every snap</button>
       <button data-v="key_moments" title="The AI calls until 4th downs, the red zone, two-minute drills, overtime or a one-score 4th quarter">Key moments</button>
       <button data-v="sim" title="The AI calls everything; you watch the result">Sim it</button>
     </div></div>
+    <div><p>Play clock</p><div class="grp" id="suClock">
+      <button data-v="off" title="Take as long as you like">Off</button>
+      <button data-v="relaxed" title="Twice the standard time">Relaxed</button>
+      <button data-v="standard" title="15 seconds to call, 5 to match the personnel, 6 at the line">Standard</button>
+    </div></div>
     <label><input type="checkbox" id="suLine" checked> Audibles and coverage checks at the line</label>
     <button id="suGo" class="go" style="height:44px;font-size:16px">Kick off</button>
   </div>
 </div>
+<div id="invite" class="cover" hidden>
+  <div class="card glass">
+    <h1>Invite a friend</h1>
+    <p>Send them this link. The game kicks off as soon as they open it and join.</p>
+    <div class="grp"><input type="text" id="invLink" readonly aria-label="Invite link"><button id="invCopy">Copy link</button></div>
+    <p id="invWait" aria-live="polite">Waiting for them to join…</p>
+  </div>
+</div>
+<div id="joinCard" class="cover" hidden>
+  <div class="card glass">
+    <h1>Join a game</h1>
+    <p id="jText"></p>
+    <button id="jGo" class="go" style="height:44px;font-size:16px">Join</button>
+  </div>
+</div>
+<div id="status" class="glass" hidden aria-live="polite"></div>
+<div id="proposal" class="glass" hidden role="alertdialog" aria-label="Mode change"></div>
 <!-- FOOTBALL_DATA -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -175,7 +213,7 @@ let EMBED_LOADED = null; // a baked game fetched from a file beside the page
 let GAME = null, gameId = null;
 const replayCache = new Map();
 const COACH = !!window.FOOTBALL_COACH;
-const API = () => COACH ? '/api/coach' : '/api/games';
+const API = () => COACH ? '/api/live' : '/api/games';
 async function loadGame() {
   if (EMBED) return EMBED;
   if (COACH) return startCoach();
@@ -201,7 +239,7 @@ async function getReplay(i) {
   const baked = EMBED || EMBED_LOADED;
   if (baked) return baked.replays[String(i)] || null;
   if (!replayCache.has(i)) {
-    const r = await fetch(`${API()}/${encodeURIComponent(gameId)}/plays/${i}/replay`);
+    const r = await fetch(`${API()}/${encodeURIComponent(gameId)}/plays/${i}/replay${COACH ? `?seat=${encodeURIComponent(C.seat)}` : ''}`);
     replayCache.set(i, r.ok ? await r.json() : null);
   }
   return replayCache.get(i);
@@ -647,6 +685,7 @@ async function loadPlay(i) {
   $('pc').textContent = R ? (R.coverage ? `${R.play} vs ${R.coverage}` : R.play) : (KICKS[meta.play_type] || meta.play_type);
   $('ev').textContent = R || COACH ? '' : 'Kicks are not animated yet';
   C.live = false;
+  if (COACH && autoCam && C.team !== null) setCamQuiet(meta.team === C.team ? 'qb' : 'def');
   $('bBig').textContent = meta.text;
   $('bSub').textContent = `${qtrText(meta.quarter)} ${clockText(meta.clock)} · ${abbr(offense)} ${sitText(meta)}`;
   document.querySelectorAll('.it').forEach(el => el.classList.toggle('on', Number(el.dataset.i) === i));
@@ -697,7 +736,10 @@ function frame(ms) {
   hud();
 }
 const setCam = c => { cam = c; snapCam = true; if (cur) cur.lineupCam = null; document.querySelectorAll('[data-cam]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.cam === c))); window.__viewer.cam = c; };
-document.querySelectorAll('[data-cam]').forEach(btn => btn.addEventListener('click', () => setCam(btn.dataset.cam)));
+document.querySelectorAll('[data-cam]').forEach(btn => btn.addEventListener('click', () => { autoCam = false; setCam(btn.dataset.cam); }));
+// Coach mode: watch each snap from your own end until you pick a camera.
+let autoCam = true;
+function setCamQuiet(c) { cam = c; document.querySelectorAll('[data-cam]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.cam === c))); }
 $('play').addEventListener('click', () => { if (tNow >= dur()) tNow = 0; playing = !playing; endedAt = null; });
 $('again').addEventListener('click', () => { tNow = 0; playing = true; snapCam = true; endedAt = null; });
 const speeds = [1, 0.5, 0.25];
@@ -742,35 +784,47 @@ function buildList() {
 // The server runs the game and stops whenever it needs a call. Each poll
 // brings the plays since the last one: the person's own snaps are animated in
 // turn, the AI's in between are listed on the call sheet. Then the sheet asks.
-const C = { id: null, version: -1, snap: null, seen: 0, queue: [], drain: null, live: false, recent: [], answered: 0 };
-window.__coach = { version: -1, kind: null, done: false, answered: 0, final: null, error: '' };
+const C = { id: null, seat: '', team: null, version: -1, snap: null, seen: 0, queue: [], drain: null, live: false, recent: [], answered: 0, notice: '' };
+window.__coach = { version: -1, kind: null, done: false, answered: 0, final: null, error: '', started: false, invite: '', waiting: '' };
 const MODE_TEXT = { coach: 'Every snap', key_moments: 'Key moments', sim: 'Sim it' };
+const TEAMS_SETUP = [['HAR', 'Harbor', '#0f6f80'], ['RDG', 'Ridge', '#b3202a']];
+const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 function pick(group, value) { group.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === String(value)))); }
+function seated(id, seat, q) {
+  C.id = String(id); C.seat = seat; gameId = C.id;
+  q.delete('join'); q.set('game', C.id); q.set('seat', seat); history.replaceState(null, '', `?${q}`);
+}
 function startCoach() {
   const q = new URLSearchParams(location.search);
-  const id = q.get('game');
-  if (id) { C.id = id; C.resumed = true; return firstView(); }
-  const opts = { team: Number(q.get('team') ?? 0) === 1 ? 1 : 0, mode: MODE_TEXT[q.get('mode')] ? q.get('mode') : 'coach' };
-  const teamG = $('suTeam'), modeG = $('suMode');
+  if (q.get('game') && q.get('seat')) { C.id = q.get('game'); C.seat = q.get('seat'); C.resumed = true; return firstView(); }
+  if (q.get('join')) return joinGame(q);
+  const opts = { team: Number(q.get('team') ?? 0) === 1 ? 1 : 0, mode: MODE_TEXT[q.get('mode')] ? q.get('mode') : 'coach', opponent: q.get('opponent') === 'person' ? 'person' : 'ai', clock: q.get('clock') || '' };
+  const teamG = $('suTeam'), modeG = $('suMode'), oppG = $('suOpp'), clockG = $('suClock');
   TEAMS_SETUP.forEach(([abbrev, name, color], t) => {
     const b = document.createElement('button'); b.dataset.v = t; b.style.borderLeft = `5px solid ${color}`; b.textContent = `${name} (${abbrev})`;
     b.addEventListener('click', () => { opts.team = t; pick(teamG, t); }); teamG.appendChild(b);
   });
+  // The play clock defaults on against a friend and off against the AI.
+  let clockPicked = !!opts.clock;
+  const defaultClock = () => { if (!clockPicked) { opts.clock = opts.opponent === 'person' ? 'standard' : 'off'; pick(clockG, opts.clock); } };
   modeG.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { opts.mode = b.dataset.v; pick(modeG, b.dataset.v); }));
-  pick(teamG, opts.team); pick(modeG, opts.mode);
+  oppG.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { opts.opponent = b.dataset.v; pick(oppG, b.dataset.v); defaultClock(); }));
+  clockG.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { opts.clock = b.dataset.v; clockPicked = true; pick(clockG, b.dataset.v); }));
+  pick(teamG, opts.team); pick(modeG, opts.mode); pick(oppG, opts.opponent); defaultClock(); if (opts.clock) pick(clockG, opts.clock);
   if (q.get('line') === '0') $('suLine').checked = false;
   $('load').hidden = true; $('setup').hidden = false;
   return new Promise((resolve, reject) => {
     const go = async () => {
       $('setup').hidden = true; $('load').hidden = false;
       $('load').firstChild.textContent = 'Starting the game';
-      $('load').querySelector('small').textContent = 'The AI is warming up.';
+      $('load').querySelector('small').textContent = opts.opponent === 'person' ? 'Setting up the invite.' : 'The AI is warming up.';
       try {
         const seed = q.get('seed') ?? Math.floor(Math.random() * 100000);
-        const r = await fetch('/api/coach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ team: opts.team, mode: opts.mode, seed: Number(seed), at_the_line: $('suLine').checked }) });
+        const r = await post('/api/live', { team: opts.team, opponent: opts.opponent, mode: opts.mode, seed: Number(seed), at_the_line: $('suLine').checked, clock: opts.clock });
         if (!r.ok) throw new Error(`could not start (${r.status})`);
-        C.id = String((await r.json()).id); gameId = C.id;
-        q.set('game', C.id); history.replaceState(null, '', `?${q}`);
+        const j = await r.json();
+        ['team', 'mode', 'opponent', 'clock', 'seed', 'go', 'line'].forEach(k => q.delete(k));
+        seated(j.id, j.seat, q);
         resolve(await firstView());
       } catch (e) { reject(e); }
     };
@@ -778,19 +832,74 @@ function startCoach() {
     if (q.get('go')) go();
   });
 }
-const TEAMS_SETUP = [['HAR', 'Harbor', '#0f6f80'], ['RDG', 'Ridge', '#b3202a']];
+async function joinGame(q) {
+  const id = q.get('join');
+  const r = await fetch(`/api/live/${encodeURIComponent(id)}/info`);
+  if (!r.ok) throw new Error(r.status === 404 ? 'that game is over or the link is wrong' : `could not find the game (${r.status})`);
+  const info = await r.json();
+  const open = info.seats.find(s => s.open);
+  if (!open) throw new Error('both seats in that game are taken');
+  const host = info.seats.find(s => s.team !== open.team);
+  const clock = { off: 'no play clock', relaxed: 'a relaxed play clock', standard: 'the standard play clock' }[info.clock];
+  $('jText').textContent = `You'll coach ${open.name} (${open.abbrev}) against ${host.name} (${host.abbrev}). Mode: ${MODE_TEXT[info.mode]}, with ${clock}.`;
+  $('load').hidden = true; $('joinCard').hidden = false;
+  await new Promise(resolve => { $('jGo').addEventListener('click', resolve, { once: true }); if (q.get('go')) resolve(); });
+  $('joinCard').hidden = true; $('load').hidden = false; $('load').firstChild.textContent = 'Joining';
+  const j = await post(`/api/live/${encodeURIComponent(id)}/join`, {});
+  if (!j.ok) throw new Error(j.status === 409 ? 'someone else took that seat' : `could not join (${j.status})`);
+  seated(id, (await j.json()).seat, q);
+  return firstView();
+}
 async function poll(after, wait) {
-  const r = await fetch(`/api/coach/${encodeURIComponent(C.id)}?after=${after}&wait=${wait}`);
-  if (!r.ok) throw new Error(r.status === 404 ? 'this game has ended on the server' : `lost the game (${r.status})`);
+  const r = await fetch(`/api/live/${encodeURIComponent(C.id)}?seat=${encodeURIComponent(C.seat)}&after=${after}&wait=${wait}`);
+  if (!r.ok) throw new Error(r.status === 404 ? 'this game has ended on the server' : r.status === 403 ? 'this link isn\'t a seat in that game' : `lost the game (${r.status})`);
   return r.json();
 }
+function showInvite() {
+  const link = `${location.origin}/coach?join=${encodeURIComponent(C.id)}`;
+  $('invLink').value = link; window.__coach.invite = link;
+  $('load').hidden = true; $('invite').hidden = false;
+}
+$('invCopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('invLink').value); $('invCopy').textContent = 'Copied'; } catch (e) { $('invLink').select(); } });
 async function firstView() {
   gameId = C.id;
-  let s = await poll(-1, 20);
-  while (!s.prompt && !s.done) s = await poll(s.version, 20);
+  let s = await poll(-1, 0);
+  C.team = s.team;
+  while (!s.started) { showInvite(); s = await poll(s.version, 20); }
+  $('invite').hidden = true; window.__coach.started = true;
+  while (!s.prompt && !s.done) { status(s); s = await poll(s.version, 20); }
   C.snap = s;
   return s.game;
 }
+function status(s) {
+  // One line on what the other side is doing, and mode changes.
+  const opp = TEAMS_SETUP[1 - s.team][0];
+  let text = '';
+  if (s.opponent.person && s.opponent.away) text = `${opp} dropped out: the AI is calling for them until they're back.`;
+  else if (!s.prompt && !s.done && s.opponent.calling) text = `Waiting for ${opp}'s call…`;
+  if (s.notice && s.notice !== C.notice) { C.notice = s.notice; C.noticeUntil = performance.now() + 5000; }
+  if (!text && C.notice && performance.now() < (C.noticeUntil || 0)) text = C.notice;
+  $('status').textContent = text; $('status').hidden = !text; window.__coach.waiting = text;
+  const sel = $('modeSel'); sel.hidden = false; sel.value = s.mode;
+  const pr = $('proposal'), p = s.proposal;
+  if (p && p.by !== s.team) {
+    if (pr.dataset.mode !== p.mode) {
+      pr.dataset.mode = p.mode; pr.textContent = '';
+      const t = document.createElement('span'); t.textContent = `${opp} asks to switch to ${MODE_TEXT[p.mode]}.`; pr.appendChild(t);
+      for (const [label, accept] of [['Agree', true], ['Keep it as is', false]]) {
+        const b = document.createElement('button'); b.textContent = label; if (accept) b.className = 'go';
+        b.addEventListener('click', () => { pr.hidden = true; post(`/api/live/${encodeURIComponent(C.id)}/mode`, { seat: C.seat, accept }); });
+        pr.appendChild(b);
+      }
+    }
+    pr.hidden = false;
+  } else if (p && p.by === s.team) { pr.textContent = `Waiting for ${opp} to agree to ${MODE_TEXT[p.mode]}…`; pr.dataset.mode = ''; pr.hidden = false; }
+  else { pr.hidden = true; pr.dataset.mode = ''; }
+}
+$('modeSel').addEventListener('change', async e => {
+  const r = await post(`/api/live/${encodeURIComponent(C.id)}/mode`, { seat: C.seat, mode: e.target.value });
+  if (!r.ok && C.snap) e.target.value = C.snap.mode;
+});
 function take(s) {
   C.snap = s; C.version = s.version; window.__coach.version = s.version;
   GAME = s.game; buildList();
@@ -818,12 +927,17 @@ async function coachLoop() {
     for (;;) {
       take(s);
       await watchNew();
+      status(s);
       if (s.done) return showFinal(s);
+      if (!s.prompt) { s = await poll(s.version, 20); continue; }
+      const asked = s.version;
       const a = await ask(s.prompt);
-      const r = await fetch(`/api/coach/${encodeURIComponent(C.id)}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: s.version, ...a }) });
-      if (!r.ok && r.status !== 409) throw new Error(`the call didn't go in (${r.status})`);
-      C.answered++; window.__coach.answered = C.answered;
-      do s = await poll(s.version, 20); while (s.version === C.version);
+      if (a) {
+        const r = await post(`/api/live/${encodeURIComponent(C.id)}/answer`, { seat: C.seat, version: asked, ...a });
+        if (!r.ok && r.status !== 409) throw new Error(`the call didn't go in (${r.status})`);
+        if (r.ok) { C.answered++; window.__coach.answered = C.answered; }
+      } else window.__coach.expired = (window.__coach.expired || 0) + 1;
+      s = await poll(asked, 20);
     }
   } catch (err) {
     window.__coach.error = String(err.message || err); window.__viewer.errors.push(window.__coach.error);
@@ -831,6 +945,7 @@ async function coachLoop() {
   }
 }
 const KIND_TEXT = { offense: 'Your call', defense: 'Defensive call', audible: 'At the line', shift: 'Coverage check', penalty: 'Penalty' };
+const kindText = p => p.kind === 'defense' && p.info.step === 'match' ? 'Match their personnel' : KIND_TEXT[p.kind] || p.kind;
 const GROUP_TEXT = { run: 'Runs', quick: 'Quick game', dropback: 'Dropback', play_action: 'Play action', screen: 'Screens', special: 'Special' };
 const TEMPOS = [['hurry', 'Hurry-up'], ['normal', 'Normal'], ['milk', 'Milk the clock']];
 function situation(i) {
@@ -848,6 +963,8 @@ const personnelText = code => {
 };
 function noteFor(p) {
   const i = p.info, them = abbr(1 - p.team);
+  if (p.kind === 'defense' && i.step === 'blind') return `Call your defense while ${them} pick their play. You'll see their personnel next, and can switch then.`;
+  if (p.kind === 'defense' && i.step === 'match') return `${them} come out in ${personnelText(i.personnel)}${i.tempo === 'hurry' ? ', hurrying' : ''}. You called ${i.picked}: keep it or switch.${i.locked_front ? ` No time to sub: you stay in ${i.locked_front}.` : ''}`;
   if (p.kind === 'defense') return `${them} come out in ${personnelText(i.personnel)}${i.tempo === 'hurry' ? ', hurrying' : ''}.${i.locked_front ? ` No time to sub: you stay in ${i.locked_front}.` : ''}`;
   if (p.kind === 'audible') return `You called ${i.called}. ${them} show ${i.front}. Check to another play from the same formation?`;
   if (p.kind === 'shift') return `${them} line up in ${i.formation} (${i.personnel} personnel). Rotate the coverage?`;
@@ -892,8 +1009,13 @@ function ask(p) {
   if (p.info.lineup) showLineup(p.info.lineup, p);
   return new Promise(resolve => {
     let tempo = p.hint_tempo || 'normal';
-    const done = choice => { $('call').hidden = true; $('caption').hidden = false; C.live = false; window.__coach.kind = null; removeEventListener('keydown', onKey); resolve(p.tempo ? { choice, tempo } : { choice }); };
-    const onKey = e => { if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); done(p.hint); } };
+    const first = p.default || p.hint;
+    let tick = null;
+    const done = choice => {
+      clearInterval(tick); $('call').hidden = true; $('caption').hidden = false; C.live = false; window.__coach.kind = null; removeEventListener('keydown', onKey);
+      resolve(choice === null ? null : p.tempo ? { choice, tempo } : { choice });
+    };
+    const onKey = e => { if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); done(first); } };
     addEventListener('keydown', onKey);
     const groups = [];
     if (p.kind === 'offense' && p.tempo) {
@@ -916,9 +1038,28 @@ function ask(p) {
     const hintOpt = p.options.find(o => o.id === p.hint);
     const go = document.createElement('button'); go.className = 'go'; go.id = 'takeHint';
     go.textContent = `AI's call: ${hintOpt ? hintOpt.label : p.hint}${p.tempo && p.hint_tempo && p.hint_tempo !== 'normal' ? `, ${p.hint_tempo === 'hurry' ? 'hurry-up' : 'milk the clock'}` : ''}`;
-    go.title = 'Enter';
+    go.title = p.default ? '' : 'Enter';
     go.addEventListener('click', () => { if (p.tempo) tempo = p.hint_tempo || tempo; done(p.hint); }); foot.appendChild(go);
-    sheet(KIND_TEXT[p.kind] || p.kind, situation(p.info), groups, p, noteFor(p), done, foot);
+    if (p.default) {
+      // Your own earlier pick stands unless you change it.
+      const mine = p.options.find(o => o.id === p.default);
+      go.className = ''; const keep = document.createElement('button'); keep.className = 'go'; keep.id = 'keepCall'; keep.title = 'Enter';
+      keep.textContent = `Keep ${mine ? mine.label : p.default}`; keep.addEventListener('click', () => done(p.default)); foot.appendChild(keep);
+    }
+    sheet(kindText(p), situation(p.info), groups, p, noteFor(p), done, foot);
+    if (p.time_left !== null && p.time_left !== undefined) {
+      // The server's play clock: when it runs out, the call is made for you.
+      const total = p.time_left, ends = performance.now() + total * 1000;
+      const bar = document.createElement('div'); bar.className = 'clockbar'; $('call').prepend(bar);
+      const left = document.createElement('span'); left.className = 'left'; $('call').querySelector('header').appendChild(left);
+      const show = () => {
+        const sec = Math.max(0, (ends - performance.now()) / 1000);
+        bar.style.transform = `scaleX(${total ? sec / total : 0})`; bar.classList.toggle('low', sec <= 5);
+        left.textContent = `:${String(Math.ceil(sec)).padStart(2, '0')}`; window.__coach.timeLeft = sec;
+        if (sec <= 0) done(null);
+      };
+      show(); tick = setInterval(show, 250);
+    }
   });
 }
 function showLineup(R, p) {
