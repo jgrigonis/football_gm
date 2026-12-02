@@ -59,12 +59,12 @@ async function coach(page, label) {
     n++;
     const r = n % 10;
     try {
-      if (r === 3 && await page.locator('#callTimeout').count()) await page.locator('#callTimeout').click({ timeout: 2000 });
+      if (r === 3 && await page.locator('#callTimeout').count()) await page.locator('#callTimeout').click({ timeout: 8000 });
       else if (r === 5 && await page.locator('#call .opt').count() > 1) {
-        if (await page.locator('#call [data-tempo="hurry"]').count()) await page.locator('#call [data-tempo="hurry"]').click({ timeout: 2000 });
-        await page.locator('#call .opt').nth(1).click({ timeout: 2000 });
+        if (await page.locator('#call [data-tempo="hurry"]').count()) await page.locator('#call [data-tempo="hurry"]').click({ timeout: 8000 });
+        await page.locator('#call .opt').nth(1).click({ timeout: 8000 });
       } else if (r === 7) await page.keyboard.press('Enter');
-      else await page.locator('#takeHint').click({ timeout: 2000 });
+      else await page.locator('#takeHint').click({ timeout: 8000 });
     } catch { /* the play clock made the call first */ }
     await page.waitForFunction(v => window.__coach.kind === null || window.__coach.version !== v, st.version);
   }

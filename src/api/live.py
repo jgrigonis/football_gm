@@ -11,11 +11,15 @@ POST /api/live/{id}/join            take the open seat; the game starts
 GET  /api/live/{id}?seat=&after=    long-poll: the game and your prompt
 POST /api/live/{id}/answer          answer your prompt
 POST /api/live/{id}/mode            propose a mode change, or answer one
+POST /api/live/{id}/here            the page is still open (sent while it
+                                    animates plays or waits on the person)
 DELETE /api/live/{id}?seat=         leave: the AI takes your seat
 
 Play clocks run on the server: when one runs out, the call it was waiting
-on is made for the person (the AI's pick, or their own earlier pick). A
-person who stops polling is covered by the AI until they come back.
+on is made for the person (the AI's pick, or their own earlier pick). In a
+game between two people, one whose page stops checking in is covered by the
+AI until they come back; against the AI nobody is kept waiting, so the game
+just waits (until it's idle long enough to end).
 """
 
 from __future__ import annotations
@@ -219,7 +223,7 @@ class LiveGame:
                 raise Quit
             for team in list(pending):
                 s = self.seats[team]
-                s.covered = now - s.seen > self.away
+                s.covered = len(self.people) == 2 and now - s.seen > self.away
                 expired = s.deadline is not None and now >= s.deadline
                 if s.answer is None and (expired or s.covered):
                     s.answer = s.prompt.fallback
@@ -274,6 +278,12 @@ class LiveGame:
             s.seen = time.monotonic()
             return self._snapshot(s)
 
+    def here(self, token: str) -> None:
+        """The page is open: it checks in while it plays the replays and
+        while the person thinks, when it isn't waiting on a poll."""
+        with self.cond:
+            self.seat(token).seen = time.monotonic()
+
     def propose(self, token: str, mode: Mode) -> None:
         """Ask to change the mode; with the AI across, it just changes."""
         with self.cond:
@@ -308,6 +318,7 @@ class LiveGame:
         for coach in self.people.values():
             coach.mode = mode
             coach._snap = -1
+            coach.held = None
         self.notice = f"Mode changed to {MODE_TEXT[mode]} (asked by {TEAMS[by][0]})."
 
     def leave(self, token: str) -> None:
@@ -481,6 +492,12 @@ def view(game_id: str, seat: str, after: int = -1, wait: float = 0.0) -> dict:
 @router.post("/{game_id}/answer")
 def answer(game_id: str, a: AnswerIn) -> dict:
     _get(game_id).answer(a.seat, a.version, a.choice, a.tempo)
+    return {"ok": True}
+
+
+@router.post("/{game_id}/here")
+def here(game_id: str, s: SeatIn) -> dict:
+    _get(game_id).here(s.seat)
     return {"ok": True}
 
 

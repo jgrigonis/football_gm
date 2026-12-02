@@ -274,3 +274,27 @@ def test_the_coach_page_is_the_viewer_in_coach_mode(client):
     page = client.get("/coach").text
     assert "window.FOOTBALL_COACH = true" in page and 'id="call"' in page
     assert "window.FOOTBALL_COACH = true" not in client.get("/viewer").text
+
+
+def test_against_the_ai_the_game_waits_for_a_person_who_is_slow_to_call(client):
+    """Watching replays and thinking take a while; nobody else is waiting, so
+    the AI doesn't step in and play on without the person."""
+    live = LiveGame((True, False), seed=3, away=0.2, clock=Clock.OFF)
+    try:
+        seat = live.take_seat(0)
+        view = live.view(seat.token, -1, 5)
+        while not view["prompt"]:
+            view = live.view(seat.token, view["version"], 5)
+        time.sleep(1.0)  # well past ``away``
+        again = live.view(seat.token)
+        assert again["prompt"] == view["prompt"] | {"time_left": None}
+        assert len(again["game"]["plays"]) == len(view["game"]["plays"])
+    finally:
+        live.close()
+
+
+def test_the_page_checks_in_while_it_plays_replays(client):
+    r = client.post("/api/live", json={"mode": "coach", "seed": 2}).json()
+    url = f"/api/live/{r['id']}/here"
+    assert client.post(url, json={"seat": r["seat"]}).status_code == 200
+    assert client.post(url, json={"seat": "nope"}).status_code == 403

@@ -191,17 +191,37 @@ class HumanCoach:
         self.mode = Mode(mode)
         self.triggers = tuple(Trigger(t) for t in triggers)
         self.control = False  # the person has this snap
+        # Key Moments: once a trigger hands the person the game, it stays
+        # theirs for that possession: (possession, half, what set it off).
+        self.held: tuple[int, int, str] | None = None
         self._defense: DefenseCall | None = None  # asked before the runoff
         self._snap = -1  # which snap ``control`` was worked out for
 
     # ------------------------------------------------------------- control
 
     def in_control(self, game, team: int) -> bool:
+        """Every snap, none, or (Key Moments) from a trigger to the end of
+        that possession: a drive the person is handed stays theirs through
+        the try, until the ball changes hands, the half ends or it's kicked
+        off."""
         if self.mode == Mode.COACH:
             return True
         if self.mode == Mode.SIM:
             return False
-        return bool(triggered(game.state, team, self.triggers))
+        s = game.state
+        held = self.held
+        if (
+            held is not None
+            and held[:2] == (s.possession, _half(s.quarter))
+            and s.phase in (Phase.SCRIMMAGE, Phase.TRY)
+        ):
+            return True
+        self.held = None
+        hits = triggered(s, team, self.triggers)
+        if hits:
+            text = ", ".join(TRIGGER_TEXT[t] for t in hits)
+            self.held = (s.possession, _half(s.quarter), text)
+        return bool(hits)
 
     def _update_control(self, game, team: int) -> None:
         n = len(game.events)
@@ -211,9 +231,12 @@ class HumanCoach:
 
     def _situation(self, game, team: int) -> dict:
         s = game.state
-        hits = (
-            triggered(s, team, self.triggers) if self.mode == Mode.KEY_MOMENTS else []
-        )
+        trigger = ""
+        if self.mode == Mode.KEY_MOMENTS:
+            hits = triggered(s, team, self.triggers)
+            trigger = ", ".join(TRIGGER_TEXT[t] for t in hits)
+            if not trigger and self.held is not None:
+                trigger = f"{self.held[2]}: still yours this drive"
         return {
             "quarter": s.quarter,
             "clock": s.clock,
@@ -226,7 +249,7 @@ class HumanCoach:
             "score": list(s.score),
             "timeouts": list(s.timeouts),
             "clock_running": s.clock_status != ClockStatus.STOPPED,
-            "trigger": ", ".join(TRIGGER_TEXT[t] for t in hits),
+            "trigger": trigger,
         }
 
     # -------------------------------------------------------------- offense
@@ -352,6 +375,11 @@ class HumanCoach:
                 hint.play_type, options[0]["id"]
             )
         timeout = s.timeouts[team] > 0 and s.clock > 0
+        # Your offense in the huddle, so the picture is of this snap.
+        huddle = hint
+        if hint.play_type not in (PlayType.RUN, PlayType.PASS):
+            huddle = OffenseCall(PlayType.RUN, Tempo.NORMAL, RUN_PLAYS[0].name)
+        info["lineup"] = _lineup(game, huddle)
         return Prompt(
             "offense",
             team,
@@ -633,6 +661,11 @@ def _lineup(game, offense, defense=None) -> dict | None:
     """The picture before the snap, when the resolver can draw one."""
     draw = getattr(game.resolver, "lineup", None)
     return draw(game, offense, defense) if draw else None
+
+
+def _half(quarter: int) -> int:
+    """1 or 2, and every overtime period its own."""
+    return 1 if quarter <= 2 else 2 if quarter <= 4 else quarter
 
 
 def _ordinal(n: int) -> str:
