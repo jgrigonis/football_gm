@@ -89,6 +89,14 @@ class Prompt:
     info: dict = field(default_factory=dict)
     timeout: bool = False  # a timeout may be called instead
     tempo: bool = False  # the answer carries a tempo
+    # Seconds on the play clock for this call (before any slower setting),
+    # and what goes in when it runs out (the hint, unless named).
+    window: float = 0.0
+    default: str = ""
+
+    @property
+    def fallback(self) -> Answer:
+        return Answer(self.default or self.hint, self.hint_tempo if self.tempo else "")
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -98,6 +106,21 @@ class Prompt:
 class Answer:
     choice: str = ""  # an option id, or "timeout"
     tempo: str = ""
+
+
+# Seconds per call on the standard play clock. Both sides call at once (the
+# defense blind to the offense's personnel), then the defense matches the
+# personnel it sees, then both check at the line.
+WINDOWS = {
+    "offense": 15.0,
+    "blind": 15.0,  # the defense's call while the offense picks
+    "match": 5.0,  # the defense sees the personnel: keep the call or switch
+    "defense": 15.0,  # no blind call first (the offense's call was instant)
+    "defense_hurry": 8.0,
+    "audible": 6.0,
+    "shift": 6.0,
+    "penalty": 10.0,
+}
 
 
 class Quit(Exception):
@@ -146,13 +169,23 @@ class HumanCoach:
 
     def __init__(
         self,
-        ask: Callable[[Prompt], Answer],
+        ask: Callable[[Prompt], Answer] | None = None,
         assistant: Coordinator | None = None,
         mode: Mode = Mode.COACH,
         triggers=tuple(Trigger),
         at_the_line: bool = True,
+        ask_many: Callable[[dict[int, Prompt]], dict[int, Answer]] | None = None,
     ):
-        self.ask = ask
+        """``ask`` carries one prompt to the person; ``ask_many`` carries
+        prompts for both clubs at once (a live game between two people)
+        and returns both answers."""
+        self.ask_many = ask_many or (lambda ps: {t: ask(p) for t, p in ps.items()})
+        self.ask = lambda prompt: self.ask_many({prompt.team: prompt})[prompt.team]
+        # The other club's coach when a person coaches it too: then both
+        # sides call at the same time.
+        self.partner: HumanCoach | None = None
+        self._blind: DefenseCall | None = None  # called before seeing personnel
+        self._shifted: DefenseCall | None = None  # checked alongside the audible
         self.at_the_line = at_the_line  # offer audibles and coverage shifts
         self.assistant = assistant or Coordinator()
         self.mode = Mode(mode)
@@ -203,15 +236,60 @@ class HumanCoach:
         hint = self.assistant.offense_call(game, team)
         if not self.control:
             return hint
+        other = 1 - team
         while True:
-            prompt = self._offense_prompt(game, team, hint)
-            answer = self.ask(prompt)
+            prompts = {team: self._offense_prompt(game, team, hint)}
+            partner = self._live_partner(game, other)
+            if partner is not None:
+                prompts[other] = partner._blind_prompt(game, other)
+            answers = self.ask_many(prompts)
+            if partner is not None:
+                blind = answers[other].choice
+                ids = {o["id"] for o in prompts[other].options}
+                partner._blind = DefenseCall(
+                    play_name=blind if blind in ids else prompts[other].hint
+                )
+                if blind == "timeout" and prompts[other].timeout:
+                    game.call_timeout(other)
+                    continue
+            prompt, answer = prompts[team], answers[team]
             if answer.choice == "timeout" and prompt.timeout:
                 game.call_timeout(team)
                 continue
             call = self._offense_answer(prompt, answer, hint)
             self._tell_assistant(call, team, hint)
             return call
+
+    def _live_partner(self, game, other: int) -> HumanCoach | None:
+        """The person on defense, when one is calling this snap from scrimmage."""
+        p = self.partner
+        if p is None or game.state.phase != Phase.SCRIMMAGE:
+            return None
+        p._update_control(game, other)
+        return p if p.control else None
+
+    def _blind_prompt(self, game, team: int) -> Prompt:
+        """The defense's call while the offense is still picking its play."""
+        s = game.state
+        self._blind = None
+        hint = self.assistant.defense_call(game, team)
+        options = [_defense_option(c) for c in DEFENSE_CALLS]
+        info = self._situation(game, team) | {"step": "blind"}
+        hint_id = (
+            hint.play_name
+            if hint.play_name in {o["id"] for o in options}
+            else options[0]["id"]
+        )
+        timeout = s.timeouts[team] > 0 and s.clock > 0
+        return Prompt(
+            "defense",
+            team,
+            options,
+            hint_id,
+            info=info,
+            timeout=timeout,
+            window=WINDOWS["blind"],
+        )
 
     def _offense_prompt(self, game, team: int, hint: OffenseCall) -> Prompt:
         s = game.state
@@ -228,12 +306,21 @@ class HumanCoach:
             hint_id = (
                 "Onside Kick" if hint.play_type == PlayType.ONSIDE_KICK else "Kickoff"
             )
-            return Prompt("offense", team, options, hint_id, info=info)
+            return Prompt(
+                "offense", team, options, hint_id, info=info, window=WINDOWS["offense"]
+            )
         if s.phase == Phase.SAFETY_KICK:
             options = [
                 {"id": "Safety Kick", "label": "Free kick", "play_type": "safety_kick"}
             ]
-            return Prompt("offense", team, options, "Safety Kick", info=info)
+            return Prompt(
+                "offense",
+                team,
+                options,
+                "Safety Kick",
+                info=info,
+                window=WINDOWS["offense"],
+            )
         if s.phase == Phase.TRY:
             options = [
                 {"id": "PAT", "label": "Kick the extra point", "play_type": "pat_kick"}
@@ -249,7 +336,9 @@ class HumanCoach:
                     (o["id"] for o in options if o.get("play_name") == hint.play_name),
                     options[1]["id"],
                 )
-            return Prompt("offense", team, options, hint_id, info=info)
+            return Prompt(
+                "offense", team, options, hint_id, info=info, window=WINDOWS["offense"]
+            )
         options = [_play_option(p) for p in SCRIMMAGE_PLAYS]
         for name, kind in SPECIAL.items():
             options.append(
@@ -272,6 +361,7 @@ class HumanCoach:
             info,
             timeout=timeout,
             tempo=True,
+            window=WINDOWS["offense"],
         )
 
     def _offense_answer(self, prompt: Prompt, answer: Answer, hint) -> OffenseCall:
@@ -312,13 +402,14 @@ class HumanCoach:
         still stops the clock."""
         self._update_control(game, team)
         self._defense = None
+        blind, self._blind = self._blind, None
         if not self.control or game.state.phase != Phase.SCRIMMAGE:
             return
         if offense.play_type not in (PlayType.RUN, PlayType.PASS):
             return  # a punt, kick, kneel or spike: the unit on the field takes it
         hint = self.assistant.defense_call(game, team)
         while True:
-            prompt = self._defense_prompt(game, team, hint, offense)
+            prompt = self._defense_prompt(game, team, hint, offense, blind)
             answer = self.ask(prompt)
             if answer.choice == "timeout" and prompt.timeout:
                 game.call_timeout(team)
@@ -331,24 +422,43 @@ class HumanCoach:
             self._defense = DefenseCall(play_name=name)
             return
 
-    def _defense_prompt(self, game, team, hint: DefenseCall, offense) -> Prompt:
+    def _defense_prompt(
+        self, game, team, hint: DefenseCall, offense, blind: DefenseCall | None = None
+    ) -> Prompt:
+        """The defense's call with the offense's personnel in view: its only
+        call, or (after a blind call) a quick match to the personnel."""
         s = game.state
         locked = getattr(game, "locked_front", "")
         calls = [c for c in DEFENSE_CALLS if not locked or c.front == locked]
         options = [_defense_option(c) for c in calls]
+        ids = {o["id"] for o in options}
+        picked = blind.play_name if blind and blind.play_name in ids else ""
         info = self._situation(game, team) | {
             "personnel": offense.personnel,
             "tempo": offense.tempo.value,
             "locked_front": locked,
             "lineup": _lineup(game, offense),
+            "step": "match" if blind else "call",
+            "picked": blind.play_name if blind else "",
         }
-        hint_id = (
-            hint.play_name
-            if hint.play_name in {o["id"] for o in options}
-            else options[0]["id"]
-        )
+        hint_id = hint.play_name if hint.play_name in ids else options[0]["id"]
+        if blind:
+            window = WINDOWS["match"]
+        elif offense.tempo == Tempo.HURRY:
+            window = WINDOWS["defense_hurry"]
+        else:
+            window = WINDOWS["defense"]
         timeout = s.timeouts[team] > 0 and s.clock > 0
-        return Prompt("defense", team, options, hint_id, info=info, timeout=timeout)
+        return Prompt(
+            "defense",
+            team,
+            options,
+            hint_id,
+            info=info,
+            timeout=timeout,
+            window=window,
+            default=picked,
+        )
 
     def defense_call(self, game, team: int) -> DefenseCall:
         if self._defense is not None:
@@ -362,16 +472,49 @@ class HumanCoach:
     def audible(
         self, game, team: int, offense: OffenseCall, defense: DefenseCall
     ) -> OffenseCall:
-        """Seeing the front, check to another play from the formation."""
+        """Seeing the front, check to another play from the formation. With a
+        person on defense too, they check their coverage at the same time."""
+        self._shifted = None
+        prompts = {}
+        mine = self._audible_prompt(game, team, offense, defense)
+        if mine is not None:
+            prompts[team] = mine
+        other = 1 - team
+        partner = self.partner
+        if partner is not None and partner.control:
+            theirs = partner._shift_prompt(game, other, defense, offense)
+            if theirs is not None:
+                prompts[other] = theirs
+        if not prompts:
+            return offense
+        answers = self.ask_many(prompts)
+        if other in prompts:
+            partner._shifted = partner._shift_answer(prompts[other], answers[other])
+        if mine is None:
+            return offense
+        play = self.assistant.by_name[offense.play_name]
+        picks = self._audible_picks
+        new = next((p for p in [play, *picks] if p.name == answers[team].choice), play)
+        if new is play:
+            return offense
+        out = dataclasses.replace(
+            offense,
+            play_type=PlayType.RUN if isinstance(new, RunPlay) else PlayType.PASS,
+            play_name=new.name,
+        )
+        self._tell_assistant(out, team, offense)
+        return out
+
+    def _audible_prompt(self, game, team, offense, defense) -> Prompt | None:
         if not (self.control and self.at_the_line) or offense.play_type not in (
             PlayType.RUN,
             PlayType.PASS,
         ):
-            return offense
+            return None
         play = self.assistant.by_name.get(offense.play_name)
         call = DEFENSE_CALLS_BY_NAME.get(defense.play_name)
         if play is None or call is None:
-            return offense
+            return None
         same = [
             p
             for p in SCRIMMAGE_PLAYS
@@ -379,7 +522,7 @@ class HumanCoach:
         ]
         picks = _audibles(same)
         if not picks:
-            return offense
+            return None
         stay = {
             **_play_option(play),
             "id": play.name,
@@ -392,36 +535,42 @@ class HumanCoach:
             "called": play.name,
             "lineup": _lineup(game, offense, defense),
         }
-        answer = self.ask(Prompt("audible", team, options, hint.name, info=info))
-        new = next((p for p in [play, *picks] if p.name == answer.choice), play)
-        if new is play:
-            return offense
-        out = dataclasses.replace(
-            offense,
-            play_type=PlayType.RUN if isinstance(new, RunPlay) else PlayType.PASS,
-            play_name=new.name,
+        self._audible_picks = picks
+        return Prompt(
+            "audible", team, options, hint.name, info=info, window=WINDOWS["audible"]
         )
-        self._tell_assistant(out, team, offense)
-        return out
 
     def shift(
         self, game, team: int, defense: DefenseCall, offense: OffenseCall
     ) -> DefenseCall:
         """Seeing the formation, rotate into another coverage from the
-        same front."""
+        same front (already asked, when the offense's person audibled)."""
+        if self._shifted is not None:
+            call, self._shifted = self._shifted, None
+            return call
+        prompt = self._shift_prompt(game, team, defense, offense)
+        if prompt is None:
+            return defense
+        return self._shift_answer(prompt, self.ask(prompt))
+
+    def _shift_answer(self, prompt: Prompt, answer: Answer) -> DefenseCall:
+        ids = [o["id"] for o in prompt.options]
+        return DefenseCall(play_name=answer.choice if answer.choice in ids else ids[0])
+
+    def _shift_prompt(self, game, team, defense, offense) -> Prompt | None:
         if not (self.control and self.at_the_line) or offense.play_type not in (
             PlayType.RUN,
             PlayType.PASS,
         ):
-            return defense
+            return None
         call = DEFENSE_CALLS_BY_NAME.get(defense.play_name)
         if call is None:
-            return defense
+            return None
         same = [
             c for c in DEFENSE_CALLS if c.front == call.front and c.name != call.name
         ]
         if not same:
-            return defense
+            return None
         stay = {**_defense_option(call), "label": f"Stay in {call.name}"}
         options = [stay, *(_defense_option(c) for c in same)]
         play = PASS_PLAYS_BY_NAME.get(offense.play_name) or next(
@@ -432,10 +581,9 @@ class HumanCoach:
             "personnel": offense.personnel,
             "lineup": _lineup(game, offense, defense),
         }
-        answer = self.ask(Prompt("shift", team, options, call.name, info=info))
-        if answer.choice in {o["id"] for o in options}:
-            return DefenseCall(play_name=answer.choice)
-        return defense
+        return Prompt(
+            "shift", team, options, call.name, info=info, window=WINDOWS["shift"]
+        )
 
     # ---------------------------------------------------------------- rest
 
@@ -465,7 +613,14 @@ class HumanCoach:
         ]
         info = self._situation(game, team)
         answer = self.ask(
-            Prompt("penalty", team, options, "accept" if hint else "decline", info=info)
+            Prompt(
+                "penalty",
+                team,
+                options,
+                "accept" if hint else "decline",
+                info=info,
+                window=WINDOWS["penalty"],
+            )
         )
         return (
             answer.choice == "accept"

@@ -1,6 +1,6 @@
 # src/api/main.py
-"""The web app: health, simmed games with their replays, live games against
-the AI, and the viewer.
+"""The web app: health, simmed games with their replays, live games (against
+the AI or a friend), and the viewer.
 
 Run locally with:  uv run python -m src.api   then open /viewer
 """
@@ -12,8 +12,8 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from src.api.coach import router as coach_router
 from src.api.games import router as games_router
+from src.api.live import router as live_router
 from src.db.connection import database_ok
 from src.web.export import MARKER
 
@@ -21,7 +21,7 @@ VIEWER = Path(__file__).resolve().parent.parent / "web" / "viewer.html"
 
 app = FastAPI(title="Football GM")
 app.include_router(games_router)
-app.include_router(coach_router)
+app.include_router(live_router)
 
 
 @app.get("/health")
@@ -37,7 +37,7 @@ def root() -> RedirectResponse:
 
 @app.get("/coach", response_class=HTMLResponse)
 def coach() -> HTMLResponse:
-    """Coach one club against the AI: the viewer with a call sheet."""
+    """Coach a club against the AI or a friend: the viewer with a call sheet."""
     page = VIEWER.read_text().replace(
         MARKER, "<script>window.FOOTBALL_COACH = true;</script>", 1
     )
