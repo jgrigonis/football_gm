@@ -128,3 +128,22 @@ def test_in_a_game_the_defense_matches_what_it_sees():
         if personnel in ("21", "22") and 1 < e.distance < 8 and 100 - e.ball_on > 2:
             assert front in ("4-3", "3-4"), (r.play, r.coverage)
     assert len({f for _, f in seen}) >= 3
+
+
+def _stunt_share(c, state, personnel):
+    w = c.defense_weights(_FakeGame(state, personnel), 0, personnel)
+    four = {
+        n: v for n, v in w.items() if DEFENSE_CALLS_BY_NAME[n].pressure == "4-man rush"
+    }
+    return sum(v for n, v in four.items() if DEFENSE_CALLS_BY_NAME[n].stunt) / sum(
+        four.values()
+    )
+
+
+def test_line_games_lean_on_passing_downs_and_follow_the_game_plan():
+    c = Coordinator(1)
+    long = _stunt_share(c, _state(down=3, distance=12), "11")
+    short = _stunt_share(c, _state(down=3, distance=1), "11")
+    assert 0.25 < long < 0.45 and short < long - 0.1
+    none = Coordinator(1, plan=GamePlan(stunt_rate=0.0))
+    assert _stunt_share(none, _state(down=3, distance=12), "11") == 0

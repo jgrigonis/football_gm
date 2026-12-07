@@ -11,6 +11,10 @@ FEW_KICKS = {
     "Kickoff return rate",
     "Kickoff start",
 }
+# Interceptions are rare too: about twenty in sixteen games. Disjoint
+# sixteen-game windows of the same league ranged from 1.0% to 2.6% while
+# 400 games gave 1.7%, so they get a wider band.
+RARE = {"Interception %"}
 
 
 def test_a_small_all_average_league_lands_near_the_nfl_targets():
@@ -23,6 +27,7 @@ def test_a_small_all_average_league_lands_near_the_nfl_targets():
     off = [
         (t.name, round(value, 3), t.value)
         for t, value, _ in report(stats)
-        if t.name not in FEW_KICKS and abs(value - t.value) > 2 * t.tolerance
+        if t.name not in FEW_KICKS
+        and abs(value - t.value) > (3 if t.name in RARE else 2) * t.tolerance
     ]
     assert not off

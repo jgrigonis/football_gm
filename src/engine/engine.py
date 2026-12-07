@@ -27,6 +27,7 @@ from src.engine.formations import OL, mirrored
 from src.engine.adjust import RouteReads
 from src.engine.concepts import Concepts
 from src.engine.mistakes import Mistakes
+from src.engine.stunts import Stunts
 from src.engine.plays import ROUTES, SIT_ROUTES, STALK, PassPlay
 from src.engine.replay import Body, Frame, Replay, player_rows
 from src.game.calls import Outcome, PlayResult
@@ -87,7 +88,7 @@ class Ball:
         return float(xy[0]), float(xy[1]), float(z)
 
 
-class PassPlaySim(Concepts, RouteReads, Mistakes):
+class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts):
     """Runs one pass play. Build it, call run(), read result and replay."""
 
     # A tackled carrier keeps this share of his speed for this many seconds
@@ -215,6 +216,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
         self.meter: dict[int, float] = {}
         self.free_rushers: set[int] = set()
         self._assign_protection()
+        self._setup_stunt(protect=True)
         self.reads = [
             (slot, t)
             for slot, t in self.play.reads
@@ -425,6 +427,9 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
             return self.pos[i], 0.0  # moved with the rusher in the block step
         if r in self.free_rushers:
             return self.pos[i], 0.3
+        stunt = self._stunt_blocker(i)
+        if stunt is not None:
+            return stunt
         # Aim where he's going, not where he was: lead him by the time it
         # takes to see him move, so an inside move doesn't leave the
         # blocker sliding to an empty spot outside.
@@ -448,6 +453,9 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
         qb_seen = self.perceived(i, self.qb)
         if self.phase == "air":
             return self.pos[self.qb], 0.4
+        stunt = self._stunt_spot(i)
+        if stunt is not None:
+            return stunt
         lead = self.perceived_vel(i, self.qb) * 0.3
         return qb_seen + lead, 1.0
 
@@ -735,7 +743,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes):
                     continue
                 if _dist(self.pos[r], self.pos[b]) < 1.15:
                     self.engaged[r] = b
-                    self.meter[r] = 0.0
+                    self.meter[r] = self.meter_start.pop(r, 0.0)
                     self.body[r] = self.body[b] = Body.ENGAGED
                 elif self._got_past(r, b, qb_pos):
                     # He beat the set before contact: nobody is blocking him.

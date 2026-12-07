@@ -156,6 +156,13 @@ COVERAGES = {
 }
 
 PRESSURES = ("4-man rush", "A-gap blitz", "Slot blitz", "Zone blitz", "Overload")
+# Line games on a four-man rush: two rushers cross. One (the penetrator)
+# crashes into the next man's gap and the other (the looper) holds a beat
+# and wraps around behind him into the gap he left.
+# - T-E: the tackle crashes outside, the end loops inside (strength side).
+# - E-T: the end crashes inside, the tackle loops outside (weak side).
+# - Twist: the two inside men cross over the center.
+STUNTS = ("T-E", "E-T", "Twist")
 
 
 @dataclass(frozen=True)
@@ -165,15 +172,23 @@ class DefenseCall:
     coverage: str
     pressure: str = "4-man rush"
     tags: tuple[str, ...] = field(default=())
+    stunt: str = ""  # a line game from STUNTS, or none
+
+    @property
+    def rush_label(self) -> str:
+        return f"{self.pressure}, {self.stunt} stunt" if self.stunt else self.pressure
 
 
 DEFENSE_CALLS = [
     DefenseCall("Base Cover 3", "4-3", "Cover 3"),
     DefenseCall("Base Cover 2", "4-3", "Cover 2"),
     DefenseCall("Base Cover 1 Mike blitz", "4-3", "Cover 1", "A-gap blitz"),
+    DefenseCall("Base Cover 3 T-E", "4-3", "Cover 3", stunt="T-E"),
+    DefenseCall("Base Cover 2 twist", "4-3", "Cover 2", stunt="Twist"),
     DefenseCall("Okie Cover 3", "3-4", "Cover 3"),
     DefenseCall("Okie Cover 4", "3-4", "Cover 4"),
     DefenseCall("Okie fire zone", "3-4", "Cover 3", "Zone blitz"),
+    DefenseCall("Okie Cover 3 E-T", "3-4", "Cover 3", stunt="E-T"),
     DefenseCall("Nickel Cover 3", "Nickel", "Cover 3"),
     DefenseCall("Nickel Cover 2", "Nickel", "Cover 2"),
     DefenseCall("Nickel Tampa 2", "Nickel", "Tampa 2"),
@@ -184,9 +199,15 @@ DEFENSE_CALLS = [
     DefenseCall("Nickel 2-Man", "Nickel", "2-Man"),
     DefenseCall("Nickel fire zone", "Nickel", "Cover 3", "Zone blitz"),
     DefenseCall("Nickel Cover 0 overload", "Nickel", "Cover 0", "Overload"),
+    DefenseCall("Nickel Cover 3 T-E", "Nickel", "Cover 3", stunt="T-E"),
+    DefenseCall("Nickel Cover 2 E-T", "Nickel", "Cover 2", stunt="E-T"),
+    DefenseCall("Nickel Quarters twist", "Nickel", "Cover 4", stunt="Twist"),
+    DefenseCall("Nickel Cover 1 E-T", "Nickel", "Cover 1", stunt="E-T"),
     DefenseCall("Dime Quarters", "Dime", "Cover 4", tags=("long",)),
     DefenseCall("Dime Cover 2", "Dime", "Cover 2", tags=("long",)),
     DefenseCall("Dime 2-Man", "Dime", "2-Man", tags=("long",)),
+    DefenseCall("Dime Quarters T-E", "Dime", "Cover 4", tags=("long",), stunt="T-E"),
+    DefenseCall("Dime Cover 2 twist", "Dime", "Cover 2", tags=("long",), stunt="Twist"),
     DefenseCall("Goal line Cover 0", "Goal Line", "Cover 0", tags=("short",)),
     DefenseCall("Goal line Cover 1", "Goal Line", "Cover 1", tags=("short",)),
 ]
@@ -202,6 +223,7 @@ class DefenseSetup:
     man: dict[str, str]  # defender -> receiver
     zones: dict[str, Zone]
     read: Read
+    stunt: tuple[str, str] | None = None  # (penetrator, looper)
 
 
 def _side(slot: str) -> int:
@@ -371,7 +393,34 @@ def set_defense(
     for d in left:  # more defenders than zones: a spy over the middle
         zone_of.setdefault(d, zones["robber"])
     spots = {d: spots[d] for d in front.slots}
-    return DefenseSetup(spots, rushers, man, zone_of, read)
+    stunt = _stunt_pair(call.stunt, front, rushers, spots, s) if call.stunt else None
+    return DefenseSetup(spots, rushers, man, zone_of, read, stunt)
+
+
+def _stunt_pair(
+    stunt: str, front: Front, rushers: list[str], spots: dict, s: int
+) -> tuple[str, str] | None:
+    """The two rushers who run the line game: (penetrator, looper)."""
+    line = [r for r in rushers if r in front.linemen or r.startswith("OLB")]
+    if stunt == "Twist":
+        inside = sorted(
+            (r for r in line if abs(spots[r][1]) < 3.5), key=lambda r: abs(spots[r][1])
+        )[:2]
+        if len(inside) < 2:
+            return None
+        # The man to the strength crashes across; the other loops behind.
+        inside.sort(key=lambda r: -spots[r][1] * s)
+        return inside[0], inside[1]
+    want = s if stunt == "T-E" else -s
+    for side in (want, -want):  # the called side, else the other one
+        mine = sorted(
+            (r for r in line if spots[r][1] * side > 0.3),
+            key=lambda r: -abs(spots[r][1]),
+        )
+        if len(mine) >= 2:
+            end, tackle = mine[0], mine[1]
+            return (tackle, end) if stunt == "T-E" else (end, tackle)
+    return None
 
 
 # Who covers whom in man: the best-suited free defender for each receiver.

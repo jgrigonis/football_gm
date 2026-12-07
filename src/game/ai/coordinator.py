@@ -54,6 +54,9 @@ class GamePlan:
     favorites: dict[str, float] = field(default_factory=dict)  # play -> boost
     tempo: Tempo = Tempo.NORMAL
     blitz_rate: float = 0.3
+    # Share of four-man rushes that run a line game, at an even run/pass
+    # guess; more on passing downs, fewer when a run is coming.
+    stunt_rate: float = 0.25
 
 
 @dataclass

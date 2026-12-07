@@ -148,7 +148,25 @@ class DefensiveCalls:
                     )
             w *= 0.7 ** self.def_calls[-6:].count(call.name)
             out[call.name] = w
-        return out
+        return self._share_stunts(out, p_pass)
+
+    def _share_stunts(self, weights: dict[str, float], p_pass: float) -> dict:
+        """Scale the line games so they make up the game plan's share of the
+        four-man rushes, leaning on them when a pass is coming."""
+        stunts = [n for n in weights if DEFENSE_CALLS_BY_NAME[n].stunt]
+        plain = [
+            n
+            for n in weights
+            if not DEFENSE_CALLS_BY_NAME[n].stunt
+            and DEFENSE_CALLS_BY_NAME[n].pressure == "4-man rush"
+        ]
+        s = sum(weights[n] for n in stunts)
+        p = sum(weights[n] for n in plain)
+        if s <= 0 or p <= 0:
+            return weights
+        share = min(self.plan.stunt_rate * (0.4 + 1.2 * p_pass), 0.6)
+        scale = share / (1 - share) * p / s
+        return {n: w * scale if n in stunts else w for n, w in weights.items()}
 
     def defense_call(self, game, team: int) -> DefenseCall:
         self.observe(game, team)
