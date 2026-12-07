@@ -11,7 +11,7 @@ from src.engine.players import (
     identical_lineup,
     identical_player,
 )
-from src.engine.defense import DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME
+from src.engine.defense import DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME, FRONTS
 from src.engine.plays import PASS_PLAYS, PASS_PLAYS_BY_NAME
 from src.engine.replay import Body
 from src.engine.resolver import PassOnlyCoach, PlayEngineResolver
@@ -120,6 +120,14 @@ def test_touchdowns_cap_at_the_goal_line():
 
 
 def test_better_pass_rush_gets_more_sacks():
+    # Only fronts whose rushers are the four linemen rated here: in the 3-4
+    # the nose and an outside backer rush too, and dilute the difference.
+    four_down = [
+        c
+        for c in DEFENSE_CALLS
+        if set(FRONTS[c.front].linemen) == {"DE_L", "DT_L", "DT_R", "DE_R"}
+    ][:9]
+
     def sack_rate(rush):
         defense = identical_lineup(DEFENSE_SLOTS)
         for slot in ("DE_L", "DT_L", "DT_R", "DE_R"):
@@ -127,10 +135,10 @@ def test_better_pass_rush_gets_more_sacks():
         rng = np.random.default_rng(7)
         dropbacks = [p for p in PASS_PLAYS if p.group == "dropback"]
         sacks = 0
-        for k in range(150):
+        for k in range(200):
             sim = PassPlaySim(
                 dropbacks[k % len(dropbacks)],
-                DEFENSE_CALLS[k % 7],
+                four_down[k % len(four_down)],
                 OFFENSE,
                 defense,
                 25,
