@@ -105,6 +105,7 @@ class RunPlaySim(PassPlaySim):
         self._setup_defense_roles()
         self._blow_fits()
         self._assign_run_blocks()
+        self._setup_stunt(protect=False)
 
     def _setup_defense_roles(self) -> None:
         """Front defenders attack, box defenders read and fill, the rest are
@@ -430,6 +431,9 @@ class RunPlaySim(PassPlaySim):
         if j in self.attackers:
             if self._fooled(j):
                 return self._rush_lane(j), 1.0
+            stunt = self._stunt_spot(j) if self.phase != "run" else None
+            if stunt is not None and not self._wrong_way(j):
+                return stunt
             if self._wrong_way(j) and _dist(self._goal(j), here) > 2.5:
                 return self._wrong_spot(j), 1.0
             if self.phase == "run":
@@ -639,7 +643,7 @@ class RunPlaySim(PassPlaySim):
                 continue
             if _dist(self.pos[b], self.pos[j]) < ENGAGE:
                 self.engaged[j] = b
-                self.meter[j] = 0.0
+                self.meter[j] = self._run_slant_start(j)
                 self.body[j] = self.body[b] = Body.ENGAGED
         for j, b in list(self.engaged.items()):
             goal = self._goal(j)

@@ -148,7 +148,7 @@ def _defense_option(c) -> dict:
         "label": c.name,
         "front": c.front,
         "coverage": c.coverage,
-        "pressure": c.pressure,
+        "pressure": c.rush_label,
     }
 
 

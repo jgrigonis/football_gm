@@ -37,5 +37,7 @@ def test_a_harvested_game_records_every_snap():
     for f in KICK_FEATURES:
         assert not np.isnan(data[f][~scrimmage]).any()
     passes = data["outcome"] == "pass_complete"
-    assert (data["air_yards"][passes] > -5).all()
+    # Measured from the line of scrimmage: a screen can be caught a few
+    # yards behind it, never twenty.
+    assert (data["air_yards"][passes] > -8).all()
     assert set(data["play_type"][scrimmage]) >= {"run", "pass"}
