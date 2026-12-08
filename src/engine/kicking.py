@@ -1301,7 +1301,10 @@ class PuntSim(KickPlaySim):
         self.catch_x = float(land[0])
         self.pos[r] = land
         if fair:
+            # He keeps it: the ball is dead in his hands, not dropped.
             self.fair_catch = True
+            self.carrier = r
+            self.ball = None
             self.event("Fair catch")
             self._end_play("fair catch")
             return

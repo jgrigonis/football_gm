@@ -78,3 +78,13 @@ def test_split_export_writes_the_game_beside_the_page(tmp_path):
     page = (tmp_path / "index.html").read_text()
     assert 'window.FOOTBALL_DATA_URL="game.json"' in page
     assert json.loads(data_file.read_text())["replays"]
+
+
+def test_the_clock_runs_out_after_the_last_play_of_each_half(game):
+    # The viewer shows 0:00 once those plays are over, even when the play
+    # itself left a few seconds that ran off before another snap.
+    plays = game["plays"]
+    halves = [[p for p in plays if p["quarter"] == q] for q in (2, 4)]
+    for half in halves:
+        assert half[-1]["clock_out"]
+    assert not plays[0]["clock_out"]

@@ -141,6 +141,20 @@ def test_every_kind_of_punt_ending_happens():
     assert seen >= {"fair catch", "return", "downed"}
 
 
+def test_a_fair_catch_stays_in_the_returners_hands():
+    # The replay ends with the ball held, not left in the air to drop.
+    caught = 0
+    for seed in range(120):
+        sim, r, replay = punt(30, seed)
+        if not r.fair_catch:
+            continue
+        caught += 1
+        last = replay.frames[-1]
+        assert last.carrier == sim.returner
+        assert last.ball[2] > 0.5
+    assert caught
+
+
 def test_a_returned_punt_is_an_ordinary_carry():
     for seed in range(60):
         sim, r, replay = punt(30, seed)
