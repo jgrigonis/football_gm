@@ -38,6 +38,11 @@ class OffenseCall:
     # Who's on the field (RBs then TEs, "11"): the defense sees this before
     # it calls, never the play itself.
     personnel: str = ""
+    # Pre-snap motion (see src.engine.motion): a shift or across motion that
+    # sets before the check at the line, then a man in motion at the snap.
+    # Empty for none.
+    set_motion: str = ""
+    snap_motion: str = ""
 
 
 # Play names that turn a punt or field goal call into a fake: a direct snap
@@ -52,6 +57,9 @@ class DefenseCall:
     """Front, coverage and pressure arrive with the playbook (milestone 4)."""
 
     play_name: str = ""
+    # How the coverage answers pre-snap motion ("run", "slide", "bump" or
+    # "disguise"; see src.engine.defense); empty for the call's own.
+    motion_answer: str = ""
 
 
 class Outcome(StrEnum):
@@ -156,3 +164,6 @@ class PlayResult:
     personnel: str = ""
     front: str = ""
     injuries: tuple = field(default=(), compare=False)
+    # The pre-snap motion the snap really ran (names; empty for none).
+    set_motion: str = ""
+    snap_motion: str = ""

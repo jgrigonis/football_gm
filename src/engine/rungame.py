@@ -34,6 +34,7 @@ _SHIFT = {
     "inside_zone": 0.8,
     "outside_zone": 1.6,
     "toss": 1.6,
+    "jet": 1.6,
     "duo": 0.0,
     "draw": 0.0,
     "sneak": 0.0,
@@ -59,9 +60,13 @@ class RunPlaySim(PassPlaySim):
         ball_on: int,
         rng: np.random.Generator,
         mirror: bool = False,
+        motion: tuple[str, str] = ("", ""),
+        qb_read: str | None = None,
     ):
         self.side = -1.0 if mirror else 1.0  # the play side
-        super().__init__(play, call, offense, defense, ball_on, rng, mirror)
+        super().__init__(
+            play, call, offense, defense, ball_on, rng, mirror, motion, qb_read
+        )
         self.phase = "mesh"  # mesh -> (pitch) -> run -> dead
         self.outcome = Outcome.RUN
         self.handed_at: float | None = None
@@ -140,6 +145,7 @@ class RunPlaySim(PassPlaySim):
         self.man_of = {
             self.index[dd]: self.index[r] for dd, r in self.setup.man.items()
         }
+        self._setup_false_steps(sorted(self.fillers), self.back)
 
     def _assign_run_blocks(self) -> None:
         d = self.side
@@ -316,6 +322,8 @@ class RunPlaySim(PassPlaySim):
             return here + np.array([-0.6, -d * 2.0]), 0.45
         if self.scheme == "toss":
             return here + np.array([-0.5, d * 0.5]), 0.5
+        if self.scheme == "jet":
+            return here + np.array([0.4, 0.0]), 0.4  # step up to hand it on
         spot = self._mesh_point() - np.array([0.0, d * 0.55])
         if self.scheme == "draw" and self.t < 0.7:
             spot = np.array([self.history[0][self.qb][0] - 1.5, 0.0])
@@ -331,6 +339,9 @@ class RunPlaySim(PassPlaySim):
             return self._decide_runner(b)
         if self.phase == "run":
             return super()._decide_run_phase(b)
+        if self.scheme == "jet":
+            # Flat across at speed, taking it from the QB on the way by.
+            return np.array([here[0], d * 9.0]), 1.0
         if self.scheme == "toss":
             return np.array([-4.0, d * 7.0]), 1.0  # sprint for the edge
         if self.scheme == "draw" and self.t < self.play.handoff - 0.6:
@@ -453,6 +464,9 @@ class RunPlaySim(PassPlaySim):
             # Get a step into the backfield, then squeeze toward the ball.
             return np.array([max(here[0] - 3.0, -1.8), y]), 1.0
         if j in self.fillers:
+            fake = self._false_step_spot(j)  # biting on a jet or orbit
+            if fake is not None and self.phase != "run":
+                return fake, 0.8
             if self._wrong_way(j) and self.phase != "run":
                 return self._wrong_spot(j), 0.9  # his first step is the wrong way
             if not read:
@@ -616,6 +630,12 @@ class RunPlaySim(PassPlaySim):
                 self.event(f"Pitch to {self.slots[b]}")
             return
         gap = _dist(self.pos[b], self.pos[self.qb])
+        if self.scheme == "jet":
+            # The ball goes to him as he passes; mistimed, he's still too
+            # far off, and it's a pitch.
+            if gap < 1.4 or self.t >= self.play.handoff + 0.3:
+                self._take_handoff(b)
+            return
         if (self.t >= self.play.handoff * 0.7 and gap < 1.4) or (
             self.t >= self.play.handoff + 0.6 and gap < 2.0
         ):

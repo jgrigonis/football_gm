@@ -5,6 +5,7 @@ goals), every try and every free kick (kickoffs, onside and safety kicks)
 runs in the play engine.
 """
 
+import dataclasses
 import math
 
 import numpy as np
@@ -19,6 +20,9 @@ from src.engine.situational import KNEEL, SPIKE, ClockPlaySim
 from src.engine.defense import DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME, set_defense
 from src.engine.engine import DT
 from src.engine.formations import mirrored
+from src.engine.motion import SET_TIME, IllegalMotion, plan
+from src.engine.motionsim import qb_read
+from src.engine.players import Skill
 from src.engine.replay import Frame, Replay, player_rows
 from src.engine.plays import (
     BASE_PASS_PLAYS,
@@ -96,7 +100,7 @@ class PlayEngineResolver:
         two_point = s.phase == Phase.TRY and kind == PlayType.TWO_POINT
         if not (scrimmage or two_point):
             return self.stub.resolve(game, offense, defense)
-        call = self._defense_call(defense, locked)
+        call = _with_answer(self._defense_call(defense, locked), defense)
         ball_on = game.try_spot(kind) if two_point else s.ball_on
         clock_play = {PlayType.KNEEL: KNEEL, PlayType.SPIKE: SPIKE}.get(kind)
         play = clock_play or self._play(offense.play_name, kind, s, two_point)
@@ -127,7 +131,17 @@ class PlayEngineResolver:
             sim = ClockPlaySim(kind.value, *args, mirror=mirror)
         else:
             sim_class = RunPlaySim if isinstance(play, RunPlay) else PassPlaySim
-            sim = sim_class(play, *args, mirror=mirror)
+            motion = (
+                offense.set_motion,
+                getattr(play, "snap_motion", "") or offense.snap_motion,
+            )
+            sim = sim_class(
+                play,
+                *args,
+                mirror=mirror,
+                motion=motion,
+                qb_read=getattr(game, "qb_read", None),
+            )
         sim.conditions = conditions
         self.last["sim"] = sim
         flags = scrimmage and not clock_play  # tries and clock plays: no flags yet
@@ -138,11 +152,107 @@ class PlayEngineResolver:
         result, _ = sim.run()
         if flags:
             result = with_penalty(result, live_foul(sim, result, self.rng))
+        mp = getattr(sim, "motion", None)
+        if mp is not None and mp.any:
+            result = dataclasses.replace(
+                result,
+                set_motion=mp.set_motion.name if mp.set_motion else "",
+                snap_motion=mp.snap_motion.name if mp.snap_motion else "",
+            )
         result = self._after(game, _stamp(result, conditions), conditions)
         self.plays_run += 1
         if two_point:
             return _try_result(result, 100 - ball_on)
         return result
+
+    def motion_seconds(self, offense: OffenseCall) -> float:
+        """How long the call's set motion takes, with the set after it."""
+        play = RUN_PLAYS_BY_NAME.get(offense.play_name) or PASS_PLAYS_BY_NAME.get(
+            offense.play_name
+        )
+        if play is None or not offense.set_motion:
+            return 0.0
+        try:
+            return plan(play.form.spots, offense.set_motion).set_seconds
+        except IllegalMotion:
+            return 0.0
+
+    def show_motion(
+        self, game, offense: OffenseCall, defense: DefenseCall
+    ) -> dict | None:
+        """The set motion as both sides watch it at the line, before the
+        check: the picture (lined up, then the motion and the defense's
+        answer, as frames), the motion's name and length, and what the
+        offense's QB reads from it ("man", "zone" or "unsure")."""
+        s = game.state
+        play = RUN_PLAYS_BY_NAME.get(offense.play_name) or PASS_PLAYS_BY_NAME.get(
+            offense.play_name
+        )
+        named = DEFENSE_CALLS_BY_NAME.get(defense.play_name)
+        if play is None or named is None or s.phase != Phase.SCRIMMAGE:
+            return None
+        if not offense.set_motion:
+            return None
+        call = _with_answer(named, defense)
+        key = len(game.events)
+        if self._shown is None or self._shown[0] != key:
+            self._shown = (key, bool(self._show_rng.integers(2)))
+        rng = np.random.default_rng(self._show_rng.integers(1 << 31))
+        off = self.rosters[s.possession].chart.offense(
+            play.form.spots, *self.fitness.bench(s.possession)
+        )
+        dfn = self.rosters[s.defense].chart.defense(
+            call.front, *self.fitness.bench(s.defense)
+        )
+        sim_class = RunPlaySim if isinstance(play, RunPlay) else PassPlaySim
+        sim = sim_class(
+            play,
+            call,
+            off,
+            dfn,
+            s.ball_on,
+            rng,
+            mirror=self._shown[1],
+            motion=(offense.set_motion, ""),
+        )
+        if sim.motion.set_motion is None:
+            return None
+        read = qb_read(
+            sim.motion_man,
+            sim.motion_answer,
+            off.players["QB"].skill(Skill.AWARENESS),
+            rng,
+        )
+        seconds = sim.motion.set_seconds
+        replay = sim.replay.to_dict()
+        keys = sim.replay.presnap
+        a, b = keys[0]["p"], keys[1]["p"]
+        steps = max(2, round(seconds / 0.1))
+        frames = []
+        n = len(a) // 2
+        for k in range(steps + 1):
+            f = min(1.0, k / max(1, steps - round(SET_TIME / 0.1)))
+            p = [round(x + (y - x) * f, 3) for x, y in zip(a, b)]
+            frames.append(
+                {
+                    "t": round(k * 0.1, 2),
+                    "p": p,
+                    "b": [0] * n,
+                    "ball": [0.0, 0.0, 0.0],
+                    "c": -1,
+                }
+            )
+        replay["frames"] = frames
+        replay["dt"] = 0.1
+        replay["events"] = []
+        replay["lineup"] = "lined_up"
+        replay["motion"] = sim.motion.set_motion.name
+        return {
+            "set": sim.motion.set_motion.name,
+            "read": read,
+            "seconds": seconds,
+            "lineup": replay,
+        }
 
     def lineup(
         self, game, offense: OffenseCall, defense: DefenseCall | None = None
@@ -342,6 +452,15 @@ class PassOnlyCoach:
 
     def __getattr__(self, name):
         return getattr(self.coach, name)
+
+
+def _with_answer(call, defense: DefenseCall):
+    """The defensive call with the coach's answer to motion, when he gave
+    one its coverage can play."""
+    answer = getattr(defense, "motion_answer", "")
+    if answer and answer in call.answers and answer != call.motion_answer:
+        return dataclasses.replace(call, motion_answer=answer)
+    return call
 
 
 def _stamp(result: PlayResult, c: PlayConditions) -> PlayResult:

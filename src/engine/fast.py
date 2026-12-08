@@ -34,8 +34,9 @@ import numpy as np
 from src.engine.defense import FRONTS
 from src.engine.harvest import NO_SPOT, load
 from src.engine.matchups import FEATURES, KICK_FEATURES, kick_matchups, matchups
+from src.engine.motion import IllegalMotion, plan
 from src.engine.plays import RunPlay
-from src.engine.resolver import PlayEngineResolver
+from src.engine.resolver import PlayEngineResolver, _with_answer
 from src.game.calls import Outcome, Penalty, PlayResult, PlayType, Side
 from src.game.roster import Roster
 from src.game.state import Phase
@@ -55,6 +56,7 @@ FLAGGED = {
     "False start": ("LT", "LG", "C", "RG", "RT", "Y", "X", "Z"),
     "Illegal formation": ("LT", "LG", "C", "RG", "RT"),
     "Illegal shift": ("X", "Z", "H", "Y"),
+    "Illegal motion": ("H", "Y", "W"),
     "Delay of game": ("QB",),
     "Intentional grounding": ("QB",),
     "Offensive pass interference": ("X", "Z", "H", "Y"),
@@ -66,6 +68,33 @@ FLAGGED = {
     "Defensive holding": ("CB_L", "CB_R", "NB", "FS", "SS"),
     "Illegal contact": ("CB_L", "CB_R", "NB"),
 }
+
+
+MOTION_COLUMNS = ("motion_set", "motion_snap", "motion_answer")
+
+
+def _motion(play, offense, call) -> tuple[dict, dict]:
+    """The call's pre-snap motion: as features for the regressions (the
+    kinds, and the defense's answer), and by name for the result."""
+    set_name = offense.set_motion
+    snap_name = getattr(play, "snap_motion", "") or offense.snap_motion
+    none = dict.fromkeys(MOTION_COLUMNS, "")
+    if not (set_name or snap_name):
+        return none, {}
+    try:
+        mp = plan(play.form.spots, set_name, snap_name, getattr(play, "routes", None))
+    except IllegalMotion:
+        return none, {}
+    feats = {
+        "motion_set": mp.set_motion.kind.value if mp.set_motion else "",
+        "motion_snap": mp.snap_motion.kind.value if mp.snap_motion else "",
+        "motion_answer": call.answer,
+    }
+    names = {
+        "set_motion": mp.set_motion.name if mp.set_motion else "",
+        "snap_motion": mp.snap_motion.name if mp.snap_motion else "",
+    }
+    return feats, names
 
 
 def _zone(to_goal) -> np.ndarray:
@@ -162,6 +191,11 @@ class Tables:
             "call_coverage": sorted(set(cols["call_coverage"]) - {""}),
             "play": sorted(set(cols["play"]) - {""}),
         }
+        # Pre-snap motion (no motion first, as the baseline), when the
+        # harvest has it.
+        for name in MOTION_COLUMNS:
+            if name in cols:
+                cats[name] = ["", *sorted(set(cols[name]) - {""})]
         outcome = cols["outcome"]
         value = cols["yards"].astype(float)
         value[(outcome == "interception") | (outcome == "fumble_lost")] -= TURNOVER_COST
@@ -195,6 +229,17 @@ class Tables:
                 rows = np.flatnonzero(sel & (zone == z))
                 if len(rows) >= MIN_POOL:
                     self.pools[(kind, "any", "", z)] = Pool(rows, ix)
+            # A man in motion at the snap changes the play's timing more than
+            # the regressions catch: those snaps get pools of their own.
+            if "motion_snap" in cols:
+                moving = sel & (cols["motion_snap"] != "")
+                for z in range(len(ZONES) - 1):
+                    for name in set(cols["play"][moving]):
+                        rows = np.flatnonzero(
+                            moving & (cols["play"] == name) & (zone == z)
+                        )
+                        if len(rows) >= MIN_POOL:
+                            self.pools[(kind, "snap_motion", name, z)] = Pool(rows, ix)
 
         # --- clock plays and two-point tries: the result only
         for kind in ("kneel", "spike"):
@@ -249,8 +294,12 @@ class Tables:
         full[rows] = fitted
         return full
 
-    def scrimmage_pool(self, kind: str, play: str, group: str, to_goal: int):
+    def scrimmage_pool(
+        self, kind: str, play: str, group: str, to_goal: int, moving=False
+    ):
         z = int(_zone(to_goal))
+        if moving and (kind, "snap_motion", play, z) in self.pools:
+            return self.pools[(kind, "snap_motion", play, z)]
         for key in (
             (kind, "play", play, z),
             (kind, "group", group, z),
@@ -331,7 +380,7 @@ class FastResolver(PlayEngineResolver):
         ):
             return None
         play = self._play(offense.play_name, kind, s, two_point)
-        call = self._defense_call(defense, locked)
+        call = _with_answer(self._defense_call(defense, locked), defense)
         if two_point:
             pool = self.tables.pools.get(("two_point", play.name))
             if pool is None:
@@ -342,7 +391,10 @@ class FastResolver(PlayEngineResolver):
         run = isinstance(play, RunPlay)
         k = "run" if run else "pass"
         group = "run" if run else play.group
-        pool = self.tables.scrimmage_pool(k, play.name, group, 100 - s.ball_on)
+        motion, names = _motion(play, offense, call)
+        pool = self.tables.scrimmage_pool(
+            k, play.name, group, 100 - s.ball_on, bool(motion["motion_snap"])
+        )
         if pool is None:
             return None
         off = self.rosters[s.possession].chart.offense(
@@ -353,12 +405,13 @@ class FastResolver(PlayEngineResolver):
         )
         now = matchups(off, dfn, play.form.spots, call.front) | weather
         now |= {"front": call.front, "call_coverage": call.coverage, "play": play.name}
+        now |= motion
         targets = [m.predict(now) for m in self.tables.models[k]]
         row = pool.draw(targets, self.rng)
         result = self._result(row, s, off, dfn, play.form.spots, call.front)
         on_field = [off.players[x].id for x in play.form.spots]
         on_field += [dfn.players[x].id for x in FRONTS[call.front].slots]
-        extra = {"personnel": play.form.personnel, "front": call.front}
+        extra = {"personnel": play.form.personnel, "front": call.front, **names}
         return self._finish(game, result, on_field, c, k, extra=extra)
 
     def _fast_kick(self, game, offense, weather, c) -> PlayResult | None:

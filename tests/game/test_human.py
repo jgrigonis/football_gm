@@ -289,11 +289,65 @@ def test_the_other_side_is_shown_before_the_snap_and_the_snap_matches():
         snap = next(e for e in game.events[n:] if e.kind == EventKind.PLAY)
         if snap.replay is None or snap.replay.dead_ball:
             continue
-        assert snap.replay.frames[0].positions[:22] == pytest.approx(
-            lu["frames"][0]["p"][:22]
-        )
+        # With motion, the picture at the line is where the set motion
+        # left them (or lined up, before a man goes in motion at the snap).
+        stages = {f["stage"]: f["p"] for f in snap.replay.presnap}
+        want = stages.get("set") or stages.get("lined_up")
+        if want is None:
+            want = snap.replay.frames[0].positions
+        assert want[:22] == pytest.approx(lu["frames"][-1]["p"][:22])
         assert [p["slot"] for p in snap.replay.players] == [
             p["slot"] for p in lu["players"]
         ]
         matched += 1
     assert matched > 10
+
+
+def test_a_person_calls_motion_and_reads_it_at_the_line():
+    def answer(prompt, game):
+        if prompt.kind == "offense" and any(
+            o["id"] == "Slant-Flat" for o in prompt.options
+        ):
+            opt = next(o for o in prompt.options if o["id"] == "Slant-Flat")
+            assert "H across" in opt["set_motions"] and "Jet H" in opt["snap_motions"]
+            return Answer("Slant-Flat", "normal", "H across", "Jet H")
+        return None
+
+    game, asked, resolver = play(answer, seed=3)
+    called = [o for t, o, _ in resolver.calls if t == 0 and o.play_name == "Slant-Flat"]
+    assert called and all(o.set_motion == "H across" for o in called)
+    audibles = [p for p in asked if p.kind == "audible" and "motion" in p.info]
+    assert audibles
+    for p in audibles:
+        assert p.info["motion"]["set"] == "H across"
+        assert p.info["motion"]["read"] in ("man", "zone", "unsure")
+        assert p.window > 6.0  # the check starts once the motion is over
+        lineup = p.info["lineup"]
+        assert lineup["motion"] == "H across" and len(lineup["frames"]) > 10
+
+
+def test_motion_a_play_cant_use_is_dropped():
+    def answer(prompt, game):
+        if prompt.kind == "offense" and any(o["id"] == "Mesh" for o in prompt.options):
+            return Answer("Mesh", "normal", "Bogus", "Jet H")  # Mesh's H drags
+        return None
+
+    _, _, resolver = play(answer, seed=4)
+    mesh = [o for t, o, _ in resolver.calls if t == 0 and o.play_name == "Mesh"]
+    assert mesh and all(o.set_motion == "" and o.snap_motion == "" for o in mesh)
+
+
+def test_a_person_on_defense_picks_an_answer_to_motion():
+    def answer(prompt, game):
+        if prompt.kind == "defense":
+            o = next(o for o in prompt.options if "bump" in o["answers"])
+            return Answer(o["id"], motion_answer="bump")
+        return None
+
+    _, _, resolver = play(answer, team=1, seed=5)
+    mine = [d for team, _, d in resolver.calls if team == 0 and d.motion_answer]
+    # The person picks a man call that bumps; the AI's zone calls on snaps
+    # the person doesn't call (tries) may disguise.
+    man = [d for d in mine if d.motion_answer in ("run", "bump")]
+    assert man and all(d.motion_answer == "bump" for d in man)
+    assert len(man) > len(mine) / 2

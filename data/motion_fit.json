@@ -1,0 +1,309 @@
+{
+ "Boot": {
+  "set": {
+   "Y wing shift": -3.39,
+   "Y2 wing shift": -3.54
+  },
+  "snap": {}
+ },
+ "Bubble Screen": {
+  "set": {
+   "H across": -2.12,
+   "Trips shift (H)": 0.34,
+   "Y across": 1.84,
+   "Y wing shift": -1.21
+  },
+  "snap": {
+   "Short H": 1.65
+  }
+ },
+ "Counter": {
+  "set": {
+   "H across": -0.03,
+   "Y across": -0.41,
+   "Y wing shift": -0.8
+  },
+  "snap": {
+   "Jet H": -1.47,
+   "Orbit H": -1.15,
+   "Short H": -0.06
+  }
+ },
+ "Crossers": {
+  "set": {
+   "Y wing shift": 1.56,
+   "Y2 wing shift": 0.11
+  },
+  "snap": {}
+ },
+ "Curl-Flat": {
+  "set": {
+   "H across": -1.07,
+   "Trips shift (H)": 0.11,
+   "Y across": 0.0,
+   "Y wing shift": -1.23
+  },
+  "snap": {
+   "Jet H": -0.11,
+   "Orbit H": 0.29,
+   "Short H": 2.12
+  }
+ },
+ "Dagger": {
+  "set": {
+   "H across": 1.51,
+   "Trips shift (H)": -1.15,
+   "Y across": 1.67,
+   "Y wing shift": 0.01
+  },
+  "snap": {
+   "Short H": 1.34
+  }
+ },
+ "Deep Shot": {
+  "set": {
+   "Y across": -3.79,
+   "Y wing shift": -3.46
+  },
+  "snap": {}
+ },
+ "Draw": {
+  "set": {
+   "H across": 1.39,
+   "Trips shift (H)": 2.87,
+   "Y across": -1.35,
+   "Y wing shift": 0.04
+  },
+  "snap": {
+   "Jet H": -0.35,
+   "Orbit H": -1.53,
+   "Short H": 0.64
+  }
+ },
+ "Duo": {
+  "set": {
+   "Y wing shift": -0.29,
+   "Y2 wing shift": 0.34
+  },
+  "snap": {}
+ },
+ "Fade": {
+  "set": {
+   "H across": 0.41,
+   "Trips shift (H)": -0.5,
+   "Y across": -2.41,
+   "Y wing shift": 1.09
+  },
+  "snap": {
+   "Jet H": 1.62,
+   "Orbit H": -0.88,
+   "Short H": -0.24
+  }
+ },
+ "Flood": {
+  "set": {
+   "H across": -2.51,
+   "Trips shift (H)": -2.78,
+   "Y across": -1.47,
+   "Y wing shift": 0.33
+  },
+  "snap": {
+   "Jet H": 1.1,
+   "Orbit H": 0.6,
+   "Short H": 3.22
+  }
+ },
+ "Four Verticals": {
+  "set": {
+   "H across": -1.6,
+   "Trips shift (H)": -6.72,
+   "Y across": -0.89,
+   "Y wing shift": -2.88
+  },
+  "snap": {
+   "Short H": -0.15
+  }
+ },
+ "Hitch": {
+  "set": {
+   "H across": 0.54,
+   "Trips shift (H)": 1.12,
+   "Y across": 1.43,
+   "Y wing shift": -0.56
+  },
+  "snap": {
+   "Short H": -0.2
+  }
+ },
+ "Inside Zone": {
+  "set": {
+   "H across": 0.86,
+   "Trips shift (H)": -0.01,
+   "Y across": -0.11,
+   "Y wing shift": 0.3
+  },
+  "snap": {
+   "Jet H": -0.3,
+   "Orbit H": -0.34,
+   "Short H": -0.04
+  }
+ },
+ "Levels": {
+  "set": {
+   "H across": -1.17,
+   "Trips shift (H)": -0.5,
+   "Y across": -0.65,
+   "Y wing shift": -0.71
+  },
+  "snap": {
+   "Short H": -0.34
+  }
+ },
+ "Mesh": {
+  "set": {
+   "H across": 0.42,
+   "Trips shift (H)": 0.47,
+   "Y across": -0.05,
+   "Y wing shift": -0.38
+  },
+  "snap": {
+   "Short H": -0.08
+  }
+ },
+ "Outside Zone": {
+  "set": {
+   "Y wing shift": 0.34,
+   "Y2 wing shift": -0.52
+  },
+  "snap": {}
+ },
+ "PA Power": {
+  "set": {
+   "Y across": 4.63,
+   "Y wing shift": 3.28
+  },
+  "snap": {}
+ },
+ "PA Slant": {
+  "set": {
+   "H across": -3.85,
+   "Trips shift (H)": -0.45,
+   "Y across": -1.51,
+   "Y wing shift": -1.51
+  },
+  "snap": {
+   "Short H": -1.7
+  }
+ },
+ "Power": {
+  "set": {
+   "Y across": 0.28,
+   "Y wing shift": -0.21
+  },
+  "snap": {}
+ },
+ "QB Sneak": {
+  "set": {
+   "Y wing shift": 0.25,
+   "Y2 wing shift": 0.12
+  },
+  "snap": {}
+ },
+ "RB Screen": {
+  "set": {
+   "H across": -0.55,
+   "Trips shift (H)": -0.55,
+   "Y across": -0.67,
+   "Y wing shift": -3.83
+  },
+  "snap": {
+   "Short H": -0.13
+  }
+ },
+ "Slant-Flat": {
+  "set": {
+   "H across": -0.38,
+   "Trips shift (H)": 0.75,
+   "Y across": 0.77,
+   "Y wing shift": 1.79
+  },
+  "snap": {
+   "Jet H": 2.55,
+   "Orbit H": 0.65,
+   "Short H": 2.14
+  }
+ },
+ "Smash": {
+  "set": {
+   "H across": -6.62,
+   "Trips shift (H)": -4.44,
+   "Y across": -2.87,
+   "Y wing shift": -4.7
+  },
+  "snap": {
+   "Short H": 3.57
+  }
+ },
+ "Spacing": {
+  "set": {
+   "H across": 1.13,
+   "Trips shift (H)": 0.28,
+   "Y across": 0.73,
+   "Y wing shift": -0.52
+  },
+  "snap": {
+   "Short H": -0.92
+  }
+ },
+ "Stick": {
+  "set": {
+   "H across": -0.22,
+   "Trips shift (H)": 0.86,
+   "Y across": -0.29,
+   "Y wing shift": -1.01
+  },
+  "snap": {
+   "Jet H": -1.34,
+   "Orbit H": -1.63,
+   "Short H": -0.64
+  }
+ },
+ "TE Screen": {
+  "set": {
+   "Y wing shift": 1.9,
+   "Y2 wing shift": -0.46
+  },
+  "snap": {}
+ },
+ "Toss": {
+  "set": {
+   "Y across": -0.9,
+   "Y wing shift": 2.55
+  },
+  "snap": {}
+ },
+ "WR Tunnel Screen": {
+  "set": {
+   "H across": 0.64,
+   "Trips shift (H)": -0.97,
+   "Y across": 1.38,
+   "Y wing shift": -0.42
+  },
+  "snap": {
+   "Short H": 0.05
+  }
+ },
+ "Y-Cross": {
+  "set": {
+   "H across": -1.38,
+   "Trips shift (H)": 0.31,
+   "Y across": 1.17,
+   "Y wing shift": -0.19
+  },
+  "snap": {
+   "Jet H": 0.28,
+   "Orbit H": -1.1,
+   "Short H": 2.65
+  }
+ }
+}

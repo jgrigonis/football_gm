@@ -49,6 +49,10 @@ class Replay:
     injuries: list[dict] = field(default_factory=list)
     # A pre-snap foul: nobody moved, the ball was never snapped.
     dead_ball: bool = False
+    # Pre-snap motion: keyframes before the snap, each {"t": seconds (0 is
+    # the snap, earlier ones negative), "stage", "p": positions as in a
+    # frame}. Empty without motion.
+    presnap: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -74,6 +78,7 @@ class Replay:
             "front": self.front,
             "injuries": self.injuries,
             "dead_ball": self.dead_ball,
+            "presnap": self.presnap,
         }
 
 

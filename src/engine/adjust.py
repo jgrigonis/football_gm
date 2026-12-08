@@ -42,9 +42,12 @@ class RouteReads:
         # other version of the route: (start, start time, points, sits).
         self.qb_expects: dict[int, str] = {}
         self.other_route: dict[int, tuple[np.ndarray, float, list, bool]] = {}
+        # Pre-snap motion can tell him man or zone before the snap.
         self.qb_misread = bool(
             self.adjust_rule
-            and self.rng.random() < misread_chance(self.skill(self.qb, Skill.AWARENESS))
+            and self._qb_motion_misread(
+                misread_chance(self.skill(self.qb, Skill.AWARENESS)), self.rng
+            )
         )
 
     def _coverage_on(self, r: int) -> str:

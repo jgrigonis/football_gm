@@ -29,7 +29,16 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from src.engine.defense import DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME
-from src.engine.plays import BASE_PASS_PLAYS, PASS_PLAYS_BY_NAME, RUN_PLAYS, RunPlay
+from src.engine.motion import legal_call, legal_motions
+from src.engine.plays import (
+    BASE_PASS_PLAYS,
+    BEATS,
+    MOTION_RUNS,
+    PASS_PLAYS_BY_NAME,
+    RUN_PLAYS,
+    RUN_PLAYS_BY_NAME,
+    RunPlay,
+)
 from src.game.ai.coordinator import Coordinator
 from src.game.calls import DefenseCall, OffenseCall, PlayType, Tempo
 from src.game.events import spot_text
@@ -93,10 +102,19 @@ class Prompt:
     # and what goes in when it runs out (the hint, unless named).
     window: float = 0.0
     default: str = ""
+    # The AI's motion with its hint (offense), which also goes in when the
+    # clock runs out.
+    hint_set_motion: str = ""
+    hint_snap_motion: str = ""
 
     @property
     def fallback(self) -> Answer:
-        return Answer(self.default or self.hint, self.hint_tempo if self.tempo else "")
+        return Answer(
+            self.default or self.hint,
+            self.hint_tempo if self.tempo else "",
+            "" if self.default else self.hint_set_motion,
+            "" if self.default else self.hint_snap_motion,
+        )
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -106,6 +124,11 @@ class Prompt:
 class Answer:
     choice: str = ""  # an option id, or "timeout"
     tempo: str = ""
+    # Offense: pre-snap motion (names from the play option's lists).
+    set_motion: str = ""
+    snap_motion: str = ""
+    # Defense: how the call answers motion (from the option's "answers").
+    motion_answer: str = ""
 
 
 # Seconds per call on the standard play clock. Both sides call at once (the
@@ -132,6 +155,9 @@ AUDIBLES = 3  # plays offered at the line
 
 def _play_option(p) -> dict:
     run = isinstance(p, RunPlay)
+    sets, snaps = legal_motions(p)
+    if getattr(p, "snap_motion", ""):
+        snaps = [p.snap_motion]  # built on its own motion (a jet sweep)
     return {
         "id": p.name,
         "label": p.name,
@@ -139,6 +165,8 @@ def _play_option(p) -> dict:
         "group": "run" if run else p.group,
         "formation": p.formation,
         "personnel": p.form.personnel,
+        "set_motions": sets,
+        "snap_motions": snaps,
     }
 
 
@@ -149,10 +177,20 @@ def _defense_option(c) -> dict:
         "front": c.front,
         "coverage": c.coverage,
         "pressure": c.rush_label,
+        "answers": list(c.answers),  # its answers to motion, its own first
     }
 
 
-SCRIMMAGE_PLAYS = [*RUN_PLAYS, *BASE_PASS_PLAYS]
+def _defense_answer(prompt: Prompt, answer: Answer) -> DefenseCall:
+    """The defensive call a person picked, with their answer to motion when
+    that call can give it."""
+    by_id = {o["id"]: o for o in prompt.options}
+    o = by_id.get(answer.choice) or by_id.get(prompt.hint) or prompt.options[0]
+    m = answer.motion_answer if answer.motion_answer in o.get("answers", ()) else ""
+    return DefenseCall(play_name=o["id"], motion_answer=m)
+
+
+SCRIMMAGE_PLAYS = [*RUN_PLAYS, *MOTION_RUNS, *BASE_PASS_PLAYS]
 SPECIAL = {
     "Punt": PlayType.PUNT,
     "Field Goal": PlayType.FIELD_GOAL,
@@ -268,10 +306,7 @@ class HumanCoach:
             answers = self.ask_many(prompts)
             if partner is not None:
                 blind = answers[other].choice
-                ids = {o["id"] for o in prompts[other].options}
-                partner._blind = DefenseCall(
-                    play_name=blind if blind in ids else prompts[other].hint
-                )
+                partner._blind = _defense_answer(prompts[other], answers[other])
                 if blind == "timeout" and prompts[other].timeout:
                     game.call_timeout(other)
                     continue
@@ -390,6 +425,8 @@ class HumanCoach:
             timeout=timeout,
             tempo=True,
             window=WINDOWS["offense"],
+            hint_set_motion=hint.set_motion if hint_id == hint.play_name else "",
+            hint_snap_motion=hint.snap_motion if hint_id == hint.play_name else "",
         )
 
     def _offense_answer(self, prompt: Prompt, answer: Answer, hint) -> OffenseCall:
@@ -405,7 +442,20 @@ class HumanCoach:
         personnel = o.get("personnel", "")
         if o["id"] == "Hail Mary":
             name, personnel = "Hail Mary", "10"
-        return OffenseCall(kind, tempo, name, personnel)
+        set_m = (
+            answer.set_motion if answer.set_motion in o.get("set_motions", ()) else ""
+        )
+        snap = (
+            answer.snap_motion
+            if answer.snap_motion in o.get("snap_motions", ())
+            else ""
+        )
+        play = PASS_PLAYS_BY_NAME.get(name) or RUN_PLAYS_BY_NAME.get(name)
+        if play is not None and kind != PlayType.TWO_POINT:
+            set_m, snap = legal_call(play, set_m, snap)
+        else:
+            set_m = snap = ""
+        return OffenseCall(kind, tempo, name, personnel, set_m, snap)
 
     def _tell_assistant(self, call: OffenseCall, team: int, hint: OffenseCall) -> None:
         """The coordinator learns from what was actually called, in place of
@@ -442,12 +492,7 @@ class HumanCoach:
             if answer.choice == "timeout" and prompt.timeout:
                 game.call_timeout(team)
                 continue
-            name = (
-                answer.choice
-                if answer.choice in {o["id"] for o in prompt.options}
-                else prompt.hint
-            )
-            self._defense = DefenseCall(play_name=name)
+            self._defense = _defense_answer(prompt, answer)
             return
 
     def _defense_prompt(
@@ -501,8 +546,11 @@ class HumanCoach:
         self, game, team: int, offense: OffenseCall, defense: DefenseCall
     ) -> OffenseCall:
         """Seeing the front, check to another play from the formation. With a
-        person on defense too, they check their coverage at the same time."""
+        person on defense too, they check their coverage at the same time.
+        Not in control, the coordinator checks on the QB's read itself."""
         self._shifted = None
+        if not self.control:
+            offense = self.assistant.audible(game, team, offense, defense)
         prompts = {}
         mine = self._audible_prompt(game, team, offense, defense)
         if mine is not None:
@@ -525,10 +573,15 @@ class HumanCoach:
         new = next((p for p in [play, *picks] if p.name == answers[team].choice), play)
         if new is play:
             return offense
+        # The set motion has run; the man in motion goes too, if the new play
+        # can use him.
+        set_m, snap = legal_call(new, offense.set_motion, offense.snap_motion)
         out = dataclasses.replace(
             offense,
             play_type=PlayType.RUN if isinstance(new, RunPlay) else PlayType.PASS,
             play_name=new.name,
+            set_motion=offense.set_motion,
+            snap_motion=snap if set_m == offense.set_motion else "",
         )
         self._tell_assistant(out, team, offense)
         return out
@@ -548,6 +601,10 @@ class HumanCoach:
             for p in SCRIMMAGE_PLAYS
             if p.formation == play.formation and p.name != play.name
         ]
+        read = getattr(game, "qb_read", None)
+        if read in ("man", "zone"):
+            # Offer the concepts built for what the QB read first.
+            same.sort(key=lambda p: BEATS.get(p.name) != read)
         picks = _audibles(same)
         if not picks:
             return None
@@ -557,15 +614,24 @@ class HumanCoach:
             "label": f"Stay with {play.name}",
         }
         options = [stay, *(_play_option(p) for p in picks)]
-        hint = _audible_hint(play, picks, call.front)
+        hint = _audible_hint(play, picks, call.front, read)
         info = self._situation(game, team) | {
             "front": call.front,
             "called": play.name,
             "lineup": _lineup(game, offense, defense),
         }
+        motion = getattr(game, "motion_view", None)
+        if motion:
+            # What the motion showed, and what the QB made of it.
+            info["motion"] = {"set": motion["set"], "read": motion["read"]}
         self._audible_picks = picks
         return Prompt(
-            "audible", team, options, hint.name, info=info, window=WINDOWS["audible"]
+            "audible",
+            team,
+            options,
+            hint.name,
+            info=info,
+            window=WINDOWS["audible"] + _motion_seconds(game),
         )
 
     def shift(
@@ -583,7 +649,14 @@ class HumanCoach:
 
     def _shift_answer(self, prompt: Prompt, answer: Answer) -> DefenseCall:
         ids = [o["id"] for o in prompt.options]
-        return DefenseCall(play_name=answer.choice if answer.choice in ids else ids[0])
+        name = answer.choice if answer.choice in ids else ids[0]
+        # A coverage check keeps the answer to motion the call had, if the
+        # new coverage can give it.
+        call = DEFENSE_CALLS_BY_NAME[name]
+        kept = prompt.info.get("motion_answer", "")
+        return DefenseCall(
+            play_name=name, motion_answer=kept if kept in call.answers else ""
+        )
 
     def _shift_prompt(self, game, team, defense, offense) -> Prompt | None:
         if not (self.control and self.at_the_line) or offense.play_type not in (
@@ -600,6 +673,7 @@ class HumanCoach:
         if not same:
             return None
         stay = {**_defense_option(call), "label": f"Stay in {call.name}"}
+        answer = getattr(defense, "motion_answer", "")
         options = [stay, *(_defense_option(c) for c in same)]
         play = PASS_PLAYS_BY_NAME.get(offense.play_name) or next(
             (p for p in RUN_PLAYS if p.name == offense.play_name), None
@@ -608,9 +682,18 @@ class HumanCoach:
             "formation": play.formation if play else "",
             "personnel": offense.personnel,
             "lineup": _lineup(game, offense, defense),
+            "motion_answer": answer,
         }
+        motion = getattr(game, "motion_view", None)
+        if motion:
+            info["motion"] = {"set": motion["set"]}
         return Prompt(
-            "shift", team, options, call.name, info=info, window=WINDOWS["shift"]
+            "shift",
+            team,
+            options,
+            call.name,
+            info=info,
+            window=WINDOWS["shift"] + _motion_seconds(game),
         )
 
     # ---------------------------------------------------------------- rest
@@ -658,9 +741,20 @@ class HumanCoach:
 
 
 def _lineup(game, offense, defense=None) -> dict | None:
-    """The picture before the snap, when the resolver can draw one."""
+    """The picture before the snap, when the resolver can draw one: with a
+    set motion run, the motion and the defense's answer to it."""
+    motion = getattr(game, "motion_view", None)
+    if defense is not None and motion:
+        return motion["lineup"]
     draw = getattr(game.resolver, "lineup", None)
     return draw(game, offense, defense) if draw else None
+
+
+def _motion_seconds(game) -> float:
+    """Seconds the set motion takes to show, added to the check at the line
+    so watching it doesn't cost the person time to decide."""
+    motion = getattr(game, "motion_view", None)
+    return float(motion["seconds"]) if motion else 0.0
 
 
 def _half(quarter: int) -> int:
@@ -689,9 +783,14 @@ def _audibles(plays) -> list:
 LIGHT = ("Nickel", "Dime")
 
 
-def _audible_hint(play, picks, front: str):
-    """Run at a light box, throw at a heavy one; otherwise keep the call."""
+def _audible_hint(play, picks, front: str, read: str | None = None):
+    """Run at a light box, throw at a heavy one; after a motion read, out of
+    a pass built for the other coverage; otherwise keep the call."""
     run = isinstance(play, RunPlay)
+    if read in ("man", "zone") and not run and BEATS.get(play.name, read) != read:
+        fit = next((p for p in picks if BEATS.get(p.name) == read), None)
+        if fit is not None:
+            return fit
     if front in LIGHT and not run:
         return next((p for p in picks if isinstance(p, RunPlay)), play)
     if front not in LIGHT and run and front in ("Goal Line", "4-3", "3-4"):

@@ -59,6 +59,10 @@ TARGETS = [
     Target("Penalty yards", 46.0, 10.0),
     # League passer rating, 2021-2024 seasons: about 89 to 93.
     Target("Passer rating", 91.0, 4.0),
+    # Pre-snap motion, share of snaps from scrimmage: any shift or motion
+    # (PFF, 2025 season) and a man moving at the snap (2023).
+    Target("Motion share", 0.639, 0.05, "{:.0%}"),
+    Target("Motion at the snap", 0.22, 0.04, "{:.0%}"),
 ]
 
 
@@ -92,14 +96,20 @@ def league_stats(
     teams, third = [], [0, 0]
     kicks = {"field_goal": [0, 0], "pat_kick": [0, 0]}
     punts, kickoffs = [], []
-    for g_teams, g_third, g_kicks, g_punts, g_kickoffs in parts:
+    motion = [0, 0, 0]
+    for g_teams, g_third, g_kicks, g_punts, g_kickoffs, g_motion in parts:
+        motion = [a + b for a, b in zip(motion, g_motion)]
         teams += g_teams
         third = [a + b for a, b in zip(third, g_third)]
         for k in kicks:
             kicks[k] = [a + b for a, b in zip(kicks[k], g_kicks[k])]
         punts += g_punts
         kickoffs += g_kickoffs
-    return _stats(teams, third, kicks, punts, kickoffs)
+    stats = _stats(teams, third, kicks, punts, kickoffs)
+    snaps, moved, at_snap = motion
+    stats["Motion share"] = moved / max(snaps, 1)
+    stats["Motion at the snap"] = at_snap / max(snaps, 1)
+    return stats
 
 
 def _one_game(job: tuple[int, str, str]):
@@ -109,6 +119,7 @@ def _one_game(job: tuple[int, str, str]):
     kicks = {"field_goal": [0, 0], "pat_kick": [0, 0]}
     punts = []  # (gross, net, returned yards or None)
     kickoffs = []  # (returned, where the next drive started or None)
+    motion = [0, 0, 0]  # snaps from scrimmage, with any motion, at the snap
     make = COACHES[coach]
     coaches = (make(g_seed * 3 + 1), make(g_seed * 3 + 2))
     _, _, weather = sample_game_weather(g_seed)
@@ -129,6 +140,10 @@ def _one_game(job: tuple[int, str, str]):
             continue
         # A flag that wipes out the snap replays the down.
         replayed = e.penalty_accepted and not e.penalty_add_on
+        if e.play_type in ("run", "pass") and e.down:
+            motion[0] += 1
+            motion[1] += bool(e.set_motion or e.snap_motion)
+            motion[2] += bool(e.snap_motion)
         if e.play_type in ("run", "pass") and e.down == 3 and not replayed:
             third[1] += 1
             third[0] += bool(e.first_down or e.points)
@@ -142,7 +157,7 @@ def _one_game(job: tuple[int, str, str]):
         if e.play_type in kicks:
             kicks[e.play_type][1] += 1
             kicks[e.play_type][0] += e.outcome in ("field_goal_good", "try_good")
-    return teams, third, kicks, punts, kickoffs
+    return teams, third, kicks, punts, kickoffs, motion
 
 
 def _stats(teams, third, kicks, punts, kickoffs) -> dict[str, float]:

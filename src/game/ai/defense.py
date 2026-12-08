@@ -181,7 +181,18 @@ class DefensiveCalls:
         name = names[self.rng.choice(len(names), p=[x / total for x in w])]
         self.def_calls.append(name)
         self._def_pending = name
-        return DefenseCall(play_name=name)
+        return DefenseCall(play_name=name, motion_answer=self._motion_answer(name))
+
+    def _motion_answer(self, name: str) -> str:
+        """How the call answers motion: the default for its coverage (man
+        runs with him, zone slides), or now and then the look of the other
+        one, at the game plan's rates."""
+        answers = DEFENSE_CALLS_BY_NAME[name].answers
+        if "bump" in answers and self.rng.random() < self.plan.bump_rate:
+            return "bump"
+        if "disguise" in answers and self.rng.random() < self.plan.disguise_rate:
+            return "disguise"
+        return ""
 
 
 def success(down: int, distance: int, yards: int) -> bool:

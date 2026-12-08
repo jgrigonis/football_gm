@@ -33,7 +33,10 @@ HURRY_PRE_SNAP = 1.3  # no-huddle snaps draw more pre-snap fouls
 HOLD_PER_SECOND = 0.0025  # an offensive blocker, per second engaged
 SACK_HOLD = 1.6  # ...more likely when the rusher is winning
 ILLEGAL_FORMATION = 0.0025  # per snap
-ILLEGAL_SHIFT = 0.003  # per snap
+# Per snap with a set motion, and per snap with a man in motion: with motion
+# on about two snaps in three, about 0.003 a snap in all, as before motion.
+ILLEGAL_SHIFT = 0.0047
+ILLEGAL_MOTION = 0.0047
 ILLEGAL_HANDS = 0.0006  # each defender, per second engaged with a blocker
 DEF_HOLD = 0.014  # each man covering a receiver closely before the throw
 DPI = 0.35  # tight coverage at the catch point on an incompletion
@@ -143,12 +146,21 @@ def live_foul(sim, result: PlayResult, rng: np.random.Generator) -> Penalty | No
         )
     )
 
-    chances.append(
-        (
-            ILLEGAL_SHIFT * discipline(players[lineman]),
-            _pen("Illegal shift", Side.OFFENSE, 5, players[lineman]),
+    # Motion: a shift not set for a full second, a man moving forward at
+    # the snap. Only on snaps with motion, on the men who moved.
+    mp = getattr(sim, "motion", None)
+    if mp is not None and mp.set_motion is not None:
+        for slot in mp.set_motion.movers:
+            p = players[sim.index[slot]]
+            share = ILLEGAL_SHIFT / len(mp.set_motion.movers)
+            chances.append(
+                (share * discipline(p), _pen("Illegal shift", Side.OFFENSE, 5, p))
+            )
+    if mp is not None and mp.snap_motion is not None:
+        p = players[sim.index[mp.snap_mover]]
+        chances.append(
+            (ILLEGAL_MOTION * discipline(p), _pen("Illegal motion", Side.OFFENSE, 5, p))
         )
-    )
     for i in range(n):
         if team[i] == DEFENSE and engaged[i] >= 0.3:
             rate = ILLEGAL_HANDS * float(engaged[i]) * discipline(players[i])
