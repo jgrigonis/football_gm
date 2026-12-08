@@ -243,7 +243,14 @@ class LiveGame:
 
     # --------------------------------------------------------- page side
 
-    def answer(self, token: str, version: int, choice: str, tempo: str = "") -> None:
+    def answer(
+        self,
+        token: str,
+        version: int,
+        choice: str,
+        tempo: str = "",
+        motion: tuple[str, str, str] = ("", "", ""),
+    ) -> None:
         with self.cond:
             s = self.seat(token)
             s.seen = time.monotonic()
@@ -255,7 +262,17 @@ class LiveGame:
                 raise HTTPException(400, f"{choice!r} isn't one of the choices")
             if tempo and (not p.tempo or tempo not in {t.value for t in Tempo}):
                 raise HTTPException(400, f"{tempo!r} isn't a tempo here")
-            s.answer = Answer(choice, tempo)
+            # Motion the chosen option can't use is dropped, not refused: the
+            # page offers one list for every play.
+            o = next((o for o in p.options if o["id"] == choice), {})
+            set_m, snap, answer = motion
+            s.answer = Answer(
+                choice,
+                tempo,
+                set_m if set_m in o.get("set_motions", ()) else "",
+                snap if snap in o.get("snap_motions", ()) else "",
+                answer if answer in o.get("answers", ()) else "",
+            )
             self.cond.notify_all()
 
     def view(self, token: str, after: int = -1, wait: float = 0.0) -> dict:
@@ -434,6 +451,9 @@ class AnswerIn(SeatIn):
     version: int
     choice: str
     tempo: str = ""
+    set_motion: str = ""
+    snap_motion: str = ""
+    motion_answer: str = ""
 
 
 class ModeIn(SeatIn):
@@ -491,7 +511,13 @@ def view(game_id: str, seat: str, after: int = -1, wait: float = 0.0) -> dict:
 
 @router.post("/{game_id}/answer")
 def answer(game_id: str, a: AnswerIn) -> dict:
-    _get(game_id).answer(a.seat, a.version, a.choice, a.tempo)
+    _get(game_id).answer(
+        a.seat,
+        a.version,
+        a.choice,
+        a.tempo,
+        (a.set_motion, a.snap_motion, a.motion_answer),
+    )
     return {"ok": True}
 
 

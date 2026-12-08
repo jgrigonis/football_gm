@@ -141,6 +141,10 @@ class Game:
         # The front the defense must stay in: set when the offense goes
         # no-huddle without changing personnel, so the defense can't sub.
         self.locked_front = ""
+        # This snap's set motion as the coaches saw it (see the resolver's
+        # show_motion), and the offense's QB's read of the coverage from it.
+        self.motion_view: dict | None = None
+        self.qb_read: str | None = None
         self.time_of_possession = [0.0, 0.0]
         self.state = GameState(
             clock=float(rules.quarter_seconds),
@@ -190,6 +194,9 @@ class Game:
         runoff = 0.0
         if s.phase == Phase.SCRIMMAGE and not s.untimed_down:
             runoff = self._between_play_seconds(offense.tempo)
+            if runoff and offense.tempo == Tempo.HURRY:
+                # A shift takes its time, and the set after it, even hurrying.
+                runoff = round(runoff + self._motion_seconds(offense), 1)
             if runoff and offense.tempo == Tempo.HURRY and self._subbed(offense):
                 # The officials hold the snap while the defense matches.
                 runoff = max(runoff, round(float(self.rng.uniform(15, 19)), 1))
@@ -201,6 +208,15 @@ class Game:
         self.offense_personnel = offense.personnel
         self.locked_front = self._locked_front(offense)
         defense = self.coaches[s.defense].defense_call(self, s.defense)
+        # A set motion runs once both sides are lined up: the defense answers
+        # it, and the offense's QB reads what that showed.
+        self.motion_view = None
+        self.qb_read = None
+        show = getattr(self.resolver, "show_motion", None)
+        if offense.set_motion and show is not None:
+            self.motion_view = show(self, offense, defense)
+            if self.motion_view:
+                self.qb_read = self.motion_view["read"]
         # At the line: the offense sees the front, the defense the formation.
         audible = getattr(self.coaches[s.possession], "audible", None)
         if audible is not None:
@@ -269,6 +285,11 @@ class Game:
         if quarter >= 4:
             return clock <= self.rules.oob_stop_second_half
         return False
+
+    def _motion_seconds(self, offense: OffenseCall) -> float:
+        """Seconds a set motion takes before the snap (with the set)."""
+        seconds = getattr(self.resolver, "motion_seconds", None)
+        return seconds(offense) if seconds and offense.set_motion else 0.0
 
     def _between_play_seconds(self, tempo: Tempo) -> float:
         status = self.state.clock_status

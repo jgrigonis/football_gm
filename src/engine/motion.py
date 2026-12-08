@@ -310,3 +310,24 @@ def plan(
             raise IllegalMotion(f"no snap motion {snap_name!r} from here")
         at_snap = _check(after, snap_m)
     return MotionPlan(spots, after, at_snap, set_m, snap_m)
+
+
+def legal_motions(play) -> tuple[list[str], list[str]]:
+    """The set and snap motions a play can be called with (snap motions as
+    if there were no set motion first)."""
+    spots = play.form.spots
+    routes = getattr(play, "routes", None)
+    return list(set_motions(spots)), list(snap_motions(spots, routes))
+
+
+def legal_call(play, set_name: str, snap_name: str) -> tuple[str, str]:
+    """The motions a call for ``play`` really gets: each one it can't run
+    is dropped (the snap motion first, when only the pair doesn't fit)."""
+    sets, _ = legal_motions(play)
+    set_name = set_name if set_name in sets else ""
+    routes = getattr(play, "routes", None)
+    try:
+        plan(play.form.spots, set_name, snap_name, routes=routes)
+    except IllegalMotion:
+        snap_name = ""
+    return set_name, snap_name

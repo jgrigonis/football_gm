@@ -64,6 +64,16 @@ async function coach(page, label) {
         if (await page.locator('#call [data-tempo="hurry"]').count()) await page.locator('#call [data-tempo="hurry"]').click({ timeout: 8000 });
         await page.locator('#call .opt').nth(1).click({ timeout: 8000 });
       } else if (r === 7) await page.keyboard.press('Enter');
+      else if ((r === 1 || r === 9) && await page.locator('#call select').count()) {
+        // Pre-snap motion: a shift and a man in motion (or an answer to
+        // motion on defense), then a play that can use them.
+        for (const sel of await page.locator('#call select').all()) {
+          const n = await sel.locator('option').count();
+          if (n > 1) await sel.selectOption({ index: 1 + (r === 9 ? Math.min(1, n - 2) : 0) });
+        }
+        seen.motion = (seen.motion || 0) + 1;
+        await page.locator('#call .opt:not(.nomo)').first().click({ timeout: 8000 });
+      }
       else await page.locator('#takeHint').click({ timeout: 8000 });
     } catch { /* the play clock made the call first */ }
     await page.waitForFunction(v => window.__coach.kind === null || window.__coach.version !== v, st.version);

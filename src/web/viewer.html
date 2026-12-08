@@ -90,6 +90,8 @@ button[aria-pressed=true]{background:var(--gold);color:#1b1404;border-color:var(
 .opt.hint b::after{content:" AI";font:800 11px Barlow,sans-serif;color:var(--gold);vertical-align:1px}
 #call footer{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 14px;border-top:1px solid var(--line)}
 #call footer .lbl{color:var(--quiet);font-size:13px;margin-right:2px}
+#call footer select{height:36px;font:600 13px Barlow,sans-serif;background:var(--panel, #1b1f24);color:inherit;border:1px solid var(--line);border-radius:6px;padding:0 6px}
+.opt.nomo{opacity:.45}
 #call .go{background:var(--gold);color:#1b1404;border-color:var(--gold)}
 #call header .fold{margin-left:auto;height:28px;align-self:center}
 #call header .left+.fold{margin-left:0}
@@ -293,7 +295,22 @@ function buildTrack(R, meta) {
   // stance before the snap
   for (let k = 0; k < PRE; k++) { push({ m: 'free', x: 0, y: 0.12, z: LOS }); for (let i = 0; i < n; i++) st[i] += dt; }
   if (R.lineup) {
-    // Before the snap (coach mode): hold the picture, nothing runs.
+    // Before the snap (coach mode): hold the picture. A set motion at the
+    // line plays its frames: the movers jog to their new spots and settle.
+    for (let j = 1; j < F.length; j++) {
+      const j0 = j - 1;
+      for (let i = 0; i < n; i++) {
+        x[i] = wx(j, i); z[i] = wz(j, i);
+        vx[i] = (x[i] - wx(j0, i)) / dt; vz[i] = (z[i] - wz(j0, i)) / dt;
+        const sp = hyp(vx[i], vz[i]);
+        if (sp > 0.3) { setS(i, 'run'); face[i] = Math.atan2(vx[i], vz[i]); dist[i] += sp * dt; }
+        else if (state[i] === 'run') { setS(i, 'stance'); face[i] = P[i].team ? PI : 0; }
+        st[i] += dt;
+      }
+      push({ m: 'free', x: 0, y: 0.12, z: LOS });
+    }
+    for (let i = 0; i < n; i++) { vx[i] = vz[i] = 0; if (state[i] === 'run') { setS(i, 'stance'); face[i] = P[i].team ? PI : 0; } }
+    if (F.length > 1) push({ m: 'free', x: 0, y: 0.12, z: LOS });
     const end = (ticks.length - 1) * dt;
     return { ticks, dt, dur: end, pre: end, whistle: end, throwT: null, events: [] };
   }
@@ -1036,8 +1053,9 @@ function noteFor(p) {
   if (p.kind === 'defense' && i.step === 'blind') return `Call your defense while ${them} pick their play. You'll see their personnel next, and can switch then.`;
   if (p.kind === 'defense' && i.step === 'match') return `${them} come out in ${personnelText(i.personnel)}${i.tempo === 'hurry' ? ', hurrying' : ''}. You called ${i.picked}: keep it or switch.${i.locked_front ? ` No time to sub: you stay in ${i.locked_front}.` : ''}`;
   if (p.kind === 'defense') return `${them} come out in ${personnelText(i.personnel)}${i.tempo === 'hurry' ? ', hurrying' : ''}.${i.locked_front ? ` No time to sub: you stay in ${i.locked_front}.` : ''}`;
-  if (p.kind === 'audible') return `You called ${i.called}. ${them} show ${i.front}. Check to another play from the same formation?`;
-  if (p.kind === 'shift') return `${them} line up in ${i.formation} (${i.personnel} personnel). Rotate the coverage?`;
+  const READS = { man: 'man coverage', zone: 'zone coverage', unsure: "can't tell" };
+  if (p.kind === 'audible') return `You called ${i.called}. ${them} show ${i.front}.${i.motion ? ` After ${i.motion.set}, QB read: ${READS[i.motion.read] || i.motion.read}.` : ''} Check to another play from the same formation?`;
+  if (p.kind === 'shift') return `${them} line up in ${i.formation} (${i.personnel} personnel)${i.motion ? ` after ${i.motion.set}` : ''}. Rotate the coverage?`;
   if (p.kind === 'penalty') return 'Flag on the play.';
   return '';
 }
@@ -1092,9 +1110,13 @@ function ask(p) {
     let tempo = p.hint_tempo || 'normal';
     const first = p.default || p.hint;
     let tick = null;
+    // Pre-snap motion: the offense picks a shift and a man in motion to go
+    // with its play; the defense, how its call answers motion.
+    const motion = { set_motion: p.hint_set_motion || '', snap_motion: p.hint_snap_motion || '', motion_answer: '' };
     const done = choice => {
       clearInterval(tick); $('call').hidden = true; $('call').classList.remove('min'); $('caption').hidden = false; C.live = false; C.asking = false; C.view = null; window.__coach.kind = null; removeEventListener('keydown', onKey);
-      resolve(choice === null ? null : p.tempo ? { choice, tempo } : { choice });
+      const extra = p.kind === 'offense' ? { set_motion: motion.set_motion, snap_motion: motion.snap_motion } : p.kind === 'defense' ? { motion_answer: motion.motion_answer } : {};
+      resolve(choice === null ? null : p.tempo ? { choice, tempo, ...extra } : { choice, ...extra });
     };
     const onKey = e => { if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); done(first); } };
     addEventListener('keydown', onKey);
@@ -1111,6 +1133,31 @@ function ask(p) {
       const tb = TEMPOS.map(([v, label]) => { const b = document.createElement('button'); b.textContent = label; b.dataset.tempo = v; b.addEventListener('click', () => { tempo = v; tb.forEach(x => x.setAttribute('aria-pressed', String(x === b))); }); foot.appendChild(b); return b; });
       tb.forEach(x => x.setAttribute('aria-pressed', String(x.dataset.tempo === tempo)));
     }
+    const all = key => [...new Set(p.options.flatMap(o => o[key] || []))];
+    const dim = () => {
+      // A play that can't run the motion picked is dimmed; picking it drops the motion.
+      if (p.kind !== 'offense') return;
+      $('call').querySelectorAll('.opt').forEach(b => {
+        const o = p.options.find(o => o.id === b.dataset.id) || {};
+        const no = (motion.set_motion && !(o.set_motions || []).includes(motion.set_motion)) || (motion.snap_motion && !(o.snap_motions || []).includes(motion.snap_motion));
+        b.classList.toggle('nomo', !!no); b.title = no ? "This play can't use that motion" : '';
+      });
+    };
+    const chooser = (label, key, choices, names) => {
+      const l = document.createElement('span'); l.className = 'lbl'; l.textContent = label; foot.appendChild(l);
+      const sel = document.createElement('select'); sel.id = 'motion_' + key; sel.setAttribute('aria-label', label);
+      for (const [v, text] of [['', names[''] || 'None'], ...choices.map(c => [c, names[c] || c])]) { const op = document.createElement('option'); op.value = v; op.textContent = text; sel.appendChild(op); }
+      sel.value = motion[key]; sel.addEventListener('change', () => { motion[key] = sel.value; dim(); }); foot.appendChild(sel);
+    };
+    if (p.kind === 'offense' && p.tempo) {
+      const sets = all('set_motions'), snaps = all('snap_motions');
+      if (sets.length) chooser('Shift', 'set_motion', sets, {});
+      if (snaps.length) chooser('Motion', 'snap_motion', snaps, {});
+    }
+    if (p.kind === 'defense') {
+      const answers = all('answers');
+      if (answers.length) chooser('Vs motion', 'motion_answer', answers, { '': 'Default', run: 'Run with him', slide: 'Slide', bump: 'Bump', disguise: 'Disguise' });
+    }
     const sp = document.createElement('span'); sp.className = 'grow'; foot.appendChild(sp);
     if (p.timeout) {
       const left = p.info.timeouts ? p.info.timeouts[p.team] : '';
@@ -1120,7 +1167,7 @@ function ask(p) {
     const go = document.createElement('button'); go.className = 'go'; go.id = 'takeHint';
     go.textContent = `AI's call: ${hintOpt ? hintOpt.label : p.hint}${p.tempo && p.hint_tempo && p.hint_tempo !== 'normal' ? `, ${p.hint_tempo === 'hurry' ? 'hurry-up' : 'milk the clock'}` : ''}`;
     go.title = p.default ? '' : 'Enter';
-    go.addEventListener('click', () => { if (p.tempo) tempo = p.hint_tempo || tempo; done(p.hint); }); foot.appendChild(go);
+    go.addEventListener('click', () => { if (p.tempo) tempo = p.hint_tempo || tempo; motion.set_motion = p.hint_set_motion || ''; motion.snap_motion = p.hint_snap_motion || ''; done(p.hint); }); foot.appendChild(go);
     if (p.default) {
       // Your own earlier pick stands unless you change it.
       const mine = p.options.find(o => o.id === p.default);
@@ -1128,6 +1175,7 @@ function ask(p) {
       keep.textContent = `Keep ${mine ? mine.label : p.default}`; keep.addEventListener('click', () => done(p.default)); foot.appendChild(keep);
     }
     sheet(kindText(p), situation(p.info), groups, p, noteFor(p), done, foot);
+    dim();
     if (p.time_left !== null && p.time_left !== undefined) {
       // The server's play clock: when it runs out, the call is made for you.
       const total = p.time_left, ends = performance.now() + total * 1000;
