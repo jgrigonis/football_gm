@@ -163,6 +163,16 @@ PRESSURES = ("4-man rush", "A-gap blitz", "Slot blitz", "Zone blitz", "Overload"
 # - E-T: the end crashes inside, the tackle loops outside (weak side).
 # - Twist: the two inside men cross over the center.
 STUNTS = ("T-E", "E-T", "Twist")
+# How the coverage answers pre-snap motion:
+# - run: man coverage; his man defender follows him across (the true tell).
+# - slide: zone; the defenders bump over a zone (the true tell).
+# - bump: man coverage that passes the man in motion to another defender,
+#   so it looks like zone.
+# - disguise: zone with one defender running with the motion, so it looks
+#   like man; he gets back to his zone late.
+MOTION_ANSWERS = ("run", "slide", "bump", "disguise")
+MAN_ANSWERS = ("run", "bump")
+ZONE_ANSWERS = ("slide", "disguise")
 
 
 @dataclass(frozen=True)
@@ -173,6 +183,25 @@ class DefenseCall:
     pressure: str = "4-man rush"
     tags: tuple[str, ...] = field(default=())
     stunt: str = ""  # a line game from STUNTS, or none
+    # The answer to motion, from MOTION_ANSWERS; empty for the coverage's
+    # natural one (run in man, slide in zone).
+    motion_answer: str = ""
+
+    def __post_init__(self):
+        if self.motion_answer and self.motion_answer not in self.answers:
+            raise ValueError(
+                f"{self.name}: {self.motion_answer} doesn't go with {self.coverage}"
+            )
+
+    @property
+    def answers(self) -> tuple[str, ...]:
+        """The motion answers this coverage can give."""
+        return MAN_ANSWERS if COVERAGES[self.coverage].man else ZONE_ANSWERS
+
+    @property
+    def answer(self) -> str:
+        """How this call answers motion."""
+        return self.motion_answer or self.answers[0]
 
     @property
     def rush_label(self) -> str:
