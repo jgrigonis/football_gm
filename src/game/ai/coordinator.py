@@ -349,8 +349,9 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
             set_rate = 0.0
         s = game.state
         if call.tempo == Tempo.HURRY or self.hurrying(s, team):
+            # With the clock running, a shift's seconds are seconds lost.
             running = s.clock_status != ClockStatus.STOPPED
-            set_rate *= 0.1 if running else 0.5
+            set_rate *= 0.0 if running else 0.5
         set_m = snap = ""
         if sets and self.rng.random() < set_rate:
             set_m = sets[int(self.rng.integers(len(sets)))]

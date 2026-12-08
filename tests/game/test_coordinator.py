@@ -131,7 +131,7 @@ def test_motion_calls_follow_the_game_plan_and_stay_legal():
     assert none[:2] == (0.0, 0.0)
 
 
-def test_hurrying_with_the_clock_running_skips_set_motion():
+def test_hurrying_with_the_clock_running_never_shifts():
     play = PASS_PLAYS_BY_NAME["Slant-Flat"]
     calm, _, _ = _motion_shares(GamePlan(), play, n=500)
     hurry, _, _ = _motion_shares(
@@ -143,7 +143,7 @@ def test_hurrying_with_the_clock_running_skips_set_motion():
         score=[0, 7],
         clock_status=ClockStatus.RUNNING,
     )
-    assert hurry < calm / 4
+    assert calm > 0.5 and hurry == 0.0
 
 
 def test_jet_sweep_brings_its_own_motion():
