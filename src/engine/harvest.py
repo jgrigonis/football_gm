@@ -90,12 +90,27 @@ class HarvestingResolver(PlayEngineResolver):
                 "front": call.front,
                 "call_coverage": call.coverage,
                 "personnel": play.form.personnel,
+                **motion_row(last.get("sim"), call),
                 **matchups(
                     last["offense"], last["defense"], play.form.spots, call.front
                 ),
             }
         self.rows.append(row)
         return result
+
+
+def motion_row(sim, call) -> dict:
+    """The snap's pre-snap motion as features: the kind of set motion, the
+    kind of motion at the snap, and how the defense answered (empty when
+    nobody moved)."""
+    mp = getattr(sim, "motion", None)
+    if mp is None or not mp.any:
+        return {"motion_set": "", "motion_snap": "", "motion_answer": ""}
+    return {
+        "motion_set": mp.set_motion.kind.value if mp.set_motion else "",
+        "motion_snap": mp.snap_motion.kind.value if mp.snap_motion else "",
+        "motion_answer": getattr(sim, "motion_answer", "") or call.answer,
+    }
 
 
 def _result_row(r) -> dict:

@@ -55,7 +55,7 @@ SET_KINDS = (MotionKind.SHIFT, MotionKind.ACROSS)
 SNAP_KINDS = (MotionKind.JET, MotionKind.ORBIT, MotionKind.SHORT)
 
 # A snap motion's man at the snap: share of his top speed.
-SNAP_SPEED = {MotionKind.JET: 0.75, MotionKind.ORBIT: 0.5, MotionKind.SHORT: 0.3}
+SNAP_SPEED = {MotionKind.JET: 0.75, MotionKind.ORBIT: 0.5, MotionKind.SHORT: 0.2}
 
 
 class IllegalMotion(ValueError):

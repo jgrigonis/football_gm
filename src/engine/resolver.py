@@ -152,6 +152,13 @@ class PlayEngineResolver:
         result, _ = sim.run()
         if flags:
             result = with_penalty(result, live_foul(sim, result, self.rng))
+        mp = getattr(sim, "motion", None)
+        if mp is not None and mp.any:
+            result = dataclasses.replace(
+                result,
+                set_motion=mp.set_motion.name if mp.set_motion else "",
+                snap_motion=mp.snap_motion.name if mp.snap_motion else "",
+            )
         result = self._after(game, _stamp(result, conditions), conditions)
         self.plays_run += 1
         if two_point:

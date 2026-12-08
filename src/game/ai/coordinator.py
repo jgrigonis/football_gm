@@ -20,10 +20,13 @@ Defense (``defense.py``) and game management from win probability
 """
 
 import dataclasses
+import functools
 import math
 from dataclasses import dataclass, field
 
 from src.engine.motion import legal_call, legal_motions
+from src.engine.motionfit import ai_motions
+from src.engine.motionfit import load as load_motion_fit
 from src.engine.plays import (
     BASE_PASS_PLAYS,
     BEATS,
@@ -51,6 +54,16 @@ NO_SUB = 0.25  # weight on a personnel change while hurrying (it costs time)
 # Plays that need room behind the defense.
 DEEP = {"Four Verticals", "Deep Shot", "PA Power", "Fade", "Dagger"}
 SELF_SCOUT_WINDOW = 8  # recent calls the coach remembers
+# Share of the AI's snaps whose play has a set motion, or a motion at the
+# snap, drawn up for it (measured in league games): a play that has one uses
+# it more often, so the league's motion shares come out at the plan's rates.
+SET_REACH = 0.8
+SNAP_REACH = 0.66
+
+
+@functools.cache
+def _motion_fit() -> dict:
+    return load_motion_fit()
 
 
 @dataclass
@@ -319,6 +332,11 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
         on motion (Jet Sweep) brings its own. A set motion costs clock time,
         so a hurrying offense with the clock running mostly skips it."""
         sets, snaps = legal_motions(play)
+        drawn_up = ai_motions(_motion_fit(), play.name)
+        if drawn_up is not None:
+            # Only the motions drawn up for this play.
+            sets = [m for m in sets if m in drawn_up[0]]
+            snaps = [m for m in snaps if m in drawn_up[1]]
         if getattr(play, "snap_motion", ""):
             snaps = []  # the play's own motion goes at the snap
         rate = self.plan.motion_rate
@@ -326,6 +344,7 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
         # Set motion share so that sets and snap motions together make up
         # the motion rate.
         set_rate = max(0.0, 1 - (1 - rate) / max(1e-6, 1 - snap_rate))
+        set_rate = min(0.95, set_rate / SET_REACH)
         if getattr(play, "snap_motion", ""):
             set_rate = 0.0
         s = game.state
@@ -335,7 +354,9 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
         set_m = snap = ""
         if sets and self.rng.random() < set_rate:
             set_m = sets[int(self.rng.integers(len(sets)))]
-        if snaps and self.rng.random() < snap_rate:
+        # Only some plays have a motion at the snap drawn up: those that do
+        # use one more often, so the league share comes out at the rate.
+        if snaps and self.rng.random() < min(0.9, snap_rate / SNAP_REACH):
             snap = snaps[int(self.rng.integers(len(snaps)))]
         set_m, snap = legal_call(play, set_m, snap)
         return set_m, snap

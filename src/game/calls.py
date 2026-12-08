@@ -164,3 +164,6 @@ class PlayResult:
     personnel: str = ""
     front: str = ""
     injuries: tuple = field(default=(), compare=False)
+    # The pre-snap motion the snap really ran (names; empty for none).
+    set_motion: str = ""
+    snap_motion: str = ""

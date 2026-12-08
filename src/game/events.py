@@ -50,6 +50,9 @@ class Event:
     # (RBs then TEs) and the defense's front.
     personnel: str = ""
     front: str = ""
+    # Its pre-snap motion: the set motion and the man in motion at the snap.
+    set_motion: str = ""
+    snap_motion: str = ""
     injuries: list = field(default_factory=list)  # Injury.to_dict() of anyone hurt
     # Score after the event.
     score: tuple[int, int] = (0, 0)

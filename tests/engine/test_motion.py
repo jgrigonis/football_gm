@@ -276,3 +276,26 @@ def test_motion_fouls_only_on_motion_snaps(monkeypatch):
         result, _ = sim.run()
         pen = fouls.live_foul(sim, result, np.random.default_rng(seed))
         assert pen is None or pen.name not in ("Illegal shift", "Illegal motion")
+
+
+def test_a_back_set_deep_doesnt_take_a_rusher_the_line_can_block():
+    """A wing shift that moves the back over must not hand him the tackle
+    in front of the guard (he'd meet him in the QB's lap)."""
+    for motion in [("", ""), ("Y wing shift", "")]:
+        sim = _sim("Deep Shot", "Nickel Cover 3", 1, motion=motion, mirror=False)
+        rb = sim.index["RB"]
+        assert rb not in sim.rusher_of or sim.pos[sim.rusher_of[rb]][1] ** 2 > 9
+
+
+def test_the_snap_reports_its_motion():
+    from src.engine.fast import _motion
+    from src.game.calls import OffenseCall, PlayType
+
+    play = PASS_PLAYS_BY_NAME["Slant-Flat"]
+    call = DEFENSE_CALLS_BY_NAME["Nickel Cover 1"]
+    off = OffenseCall(PlayType.PASS, play_name=play.name, set_motion="H across")
+    feats, names = _motion(play, off, call)
+    assert feats == {"motion_set": "across", "motion_snap": "", "motion_answer": "run"}
+    assert names == {"set_motion": "H across", "snap_motion": ""}
+    none, _ = _motion(play, OffenseCall(PlayType.PASS, play_name=play.name), call)
+    assert set(none.values()) == {""}

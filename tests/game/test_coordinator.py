@@ -122,7 +122,9 @@ def test_motion_calls_follow_the_game_plan_and_stay_legal():
 
     play = PASS_PLAYS_BY_NAME["Slant-Flat"]
     sets, snaps, picks = _motion_shares(GamePlan(), play)
-    assert 0.45 < sets < 0.6 and 0.17 < snaps < 0.27
+    # Plays with motions drawn up use them more often than the league rate
+    # (SET_REACH, SNAP_REACH), so the league share comes out at the rate.
+    assert 0.6 < sets < 0.74 and 0.28 < snaps < 0.39
     for s, m in picks:
         assert legal_call(play, s, m) == (s, m)
     none = _motion_shares(GamePlan(motion_rate=0.0, snap_motion_rate=0.0), play)
@@ -187,3 +189,11 @@ def test_defense_answers_motion_at_the_game_plan_rates():
     hides = Counter(c._motion_answer(zone) for _ in range(1000))
     assert set(bumps) == {"", "bump"} and 0.4 < bumps["bump"] / 1000 < 0.6
     assert set(hides) == {"", "disguise"} and 0.22 < hides["disguise"] / 1000 < 0.38
+
+
+def test_the_ai_only_calls_motions_drawn_up_for_the_play():
+    from src.engine.motionfit import ai_motions
+
+    fit = {"Slant-Flat": {"set": {"H across": -3.0, "Y across": 0.5}, "snap": {}}}
+    assert ai_motions(fit, "Slant-Flat") == (["Y across"], [])
+    assert ai_motions(fit, "Mesh") is None  # not measured: any legal motion

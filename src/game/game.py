@@ -952,6 +952,8 @@ class Game:
                 penalty_add_on=bool(penalty and penalty.add_on),
                 personnel=result.personnel or getattr(result.replay, "personnel", ""),
                 front=result.front or getattr(result.replay, "front", ""),
+                set_motion=result.set_motion,
+                snap_motion=result.snap_motion,
                 injuries=injuries,
                 score=(s.score[0], s.score[1]),
                 replay=result.replay,

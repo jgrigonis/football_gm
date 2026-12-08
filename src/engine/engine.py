@@ -265,8 +265,16 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
         for b in blockers:
             self.route_points.pop(b, None)
         rushers = list(self.rushers)
+        # A man set deep (a back) only takes a rusher the line can't: he'd
+        # meet him in the QB's lap.
         pairs = sorted(
-            (abs(self.pos[b][1] - self.pos[r][1]) + 0.3 * abs(self.pos[r][0]), b, r)
+            (
+                abs(self.pos[b][1] - self.pos[r][1])
+                + 0.3 * abs(self.pos[r][0])
+                + 0.4 * max(0.0, -2.5 - self.pos[b][0]),
+                b,
+                r,
+            )
             for b in blockers
             for r in rushers
         )
@@ -1135,7 +1143,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
             q = 1 - dj / reach_j
             bs = self.skill(j, Skill.BALL_SKILLS) / 60
             if in_reach:
-                p_int, p_def = 0.35 * q * bs, 0.45 * q * bs
+                p_int, p_def = 0.42 * q * bs, 0.42 * q * bs
             else:
                 p_int, p_def = 0.8 * q * bs, 0.2 * q
             roll = self.rng.random()

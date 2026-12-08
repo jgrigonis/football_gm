@@ -53,6 +53,11 @@ CHECKS = [
     Check("Passer rating", 3.0, "{:.1f}"),
     Check("Points sd across clubs", 1.0),
     Check("Passer rating sd across clubs", 2.5),
+    # Pre-snap motion: as often, and worth as much, in both engines.
+    Check("Motion share", 0.03, "{:.1%}"),
+    Check("Yards per play, set motion", 0.3),
+    Check("Yards per play, motion at the snap", 0.4),
+    Check("Yards per play, no motion", 0.25),
 ]
 # Clubs should line up the same way in both engines.
 MIN_CLUB_CORRELATION = 0.4  # one season of noise caps it near 0.6
@@ -74,7 +79,7 @@ def _game(job):
          s.penalties)
         for club, s in zip((home, away), box_score(game.events))
     ]  # fmt: skip
-    gains, times = [], []
+    gains, times, motions = [], [], []
     injuries = 0
     for e in game.events:
         if e.kind != EventKind.PLAY:
@@ -84,7 +89,8 @@ def _game(job):
         if e.play_type in ("run", "pass") and e.down and not replayed:
             gains.append(e.yards)
             times.append(e.play_time)
-    return clubs, gains, times, injuries
+            motions.append(2 if e.snap_motion else 1 if e.set_motion else 0)
+    return clubs, gains, times, injuries, motions
 
 
 def season(
@@ -103,8 +109,9 @@ def season(
     else:
         parts = [_game(job) for job in jobs]
     totals = np.zeros((teams, 10))
-    gains, times, injuries = [], [], 0
-    for clubs, g, t, inj in parts:
+    gains, times, injuries, motions = [], [], 0, []
+    for clubs, g, t, inj, m in parts:
+        motions += m
         for club, *row in clubs:
             totals[club] += [1, *row]
         gains += g
@@ -112,6 +119,7 @@ def season(
         injuries += inj
     games, pts, att, cmp, yds, td, ints, sacks, to, pens = totals.T
     gains = np.array(gains)
+    motions = np.array(motions)
     ratings = np.array([passer_rating(*row) for row in totals[:, 2:7]])
     return {
         "Points": pts.sum() / games.sum(),
@@ -127,6 +135,10 @@ def season(
         "Play time": float(np.mean(times)),
         "Injuries": injuries / len(parts),
         "Passer rating": passer_rating(*totals[:, 2:7].sum(axis=0)),
+        "Motion share": float((motions > 0).mean()),
+        "Yards per play, set motion": float(gains[motions == 1].mean()),
+        "Yards per play, motion at the snap": float(gains[motions == 2].mean()),
+        "Yards per play, no motion": float(gains[motions == 0].mean()),
         "Points sd across clubs": float((pts / games).std()),
         "Passer rating sd across clubs": float(ratings.std()),
         "club_points": pts / games,

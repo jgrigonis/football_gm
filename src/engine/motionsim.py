@@ -27,18 +27,18 @@ from src.engine.players import Skill
 DT = 0.05  # the play engine's tick
 # Yards a man defender trails a man in motion at the snap, and seconds late
 # he plays between equals (0 to 0.4), by the kind of motion.
-TRAIL = {MotionKind.JET: 1.5, MotionKind.ORBIT: 1.5, MotionKind.SHORT: 0.8}
+TRAIL = {MotionKind.JET: 1.5, MotionKind.ORBIT: 1.5, MotionKind.SHORT: 0.5}
 TRAIL_DELAY = {MotionKind.JET: 0.2, MotionKind.ORBIT: 0.2, MotionKind.SHORT: 0.1}
 TRAIL_SPEED = 0.9  # his speed then, as a share of the man in motion's
 BUMP_DELAY = 0.15  # seconds late the defender who picks up a bumped man plays
 DISGUISE_RUN = 3.0  # yards a disguising zone defender runs with the motion
-SNAP_READ = 2 / 3  # a snap motion's effect on the QB's chance to misread
+SNAP_READ = 0.85  # a snap motion's effect on the QB's chance to misread
 FALSE_STEP = 2.0  # yards a fooled linebacker steps toward the motion
 
 
 def _late_chance(awareness: float) -> float:
     """How often a defender is caught realigning when the ball is snapped."""
-    return 0.02 + max(0.0, 70.0 - awareness) * 0.004
+    return 0.01 + max(0.0, 70.0 - awareness) * 0.002
 
 
 def qb_read(man: bool, answer: str, awareness: float, rng) -> str:
