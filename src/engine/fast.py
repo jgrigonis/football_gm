@@ -229,6 +229,17 @@ class Tables:
                 rows = np.flatnonzero(sel & (zone == z))
                 if len(rows) >= MIN_POOL:
                     self.pools[(kind, "any", "", z)] = Pool(rows, ix)
+            # A man in motion at the snap changes the play's timing more than
+            # the regressions catch: those snaps get pools of their own.
+            if "motion_snap" in cols:
+                moving = sel & (cols["motion_snap"] != "")
+                for z in range(len(ZONES) - 1):
+                    for name in set(cols["play"][moving]):
+                        rows = np.flatnonzero(
+                            moving & (cols["play"] == name) & (zone == z)
+                        )
+                        if len(rows) >= MIN_POOL:
+                            self.pools[(kind, "snap_motion", name, z)] = Pool(rows, ix)
 
         # --- clock plays and two-point tries: the result only
         for kind in ("kneel", "spike"):
@@ -283,8 +294,12 @@ class Tables:
         full[rows] = fitted
         return full
 
-    def scrimmage_pool(self, kind: str, play: str, group: str, to_goal: int):
+    def scrimmage_pool(
+        self, kind: str, play: str, group: str, to_goal: int, moving=False
+    ):
         z = int(_zone(to_goal))
+        if moving and (kind, "snap_motion", play, z) in self.pools:
+            return self.pools[(kind, "snap_motion", play, z)]
         for key in (
             (kind, "play", play, z),
             (kind, "group", group, z),
@@ -376,7 +391,10 @@ class FastResolver(PlayEngineResolver):
         run = isinstance(play, RunPlay)
         k = "run" if run else "pass"
         group = "run" if run else play.group
-        pool = self.tables.scrimmage_pool(k, play.name, group, 100 - s.ball_on)
+        motion, names = _motion(play, offense, call)
+        pool = self.tables.scrimmage_pool(
+            k, play.name, group, 100 - s.ball_on, bool(motion["motion_snap"])
+        )
         if pool is None:
             return None
         off = self.rosters[s.possession].chart.offense(
@@ -387,7 +405,6 @@ class FastResolver(PlayEngineResolver):
         )
         now = matchups(off, dfn, play.form.spots, call.front) | weather
         now |= {"front": call.front, "call_coverage": call.coverage, "play": play.name}
-        motion, names = _motion(play, offense, call)
         now |= motion
         targets = [m.predict(now) for m in self.tables.models[k]]
         row = pool.draw(targets, self.rng)
