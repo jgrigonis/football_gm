@@ -23,7 +23,15 @@ import dataclasses
 import math
 from dataclasses import dataclass, field
 
-from src.engine.plays import BASE_PASS_PLAYS, RUN_PLAYS, PassPlay, RunPlay
+from src.engine.motion import legal_call, legal_motions
+from src.engine.plays import (
+    BASE_PASS_PLAYS,
+    BEATS,
+    MOTION_RUNS,
+    RUN_PLAYS,
+    PassPlay,
+    RunPlay,
+)
 from src.game.ai.defense import DefensiveCalls, success
 from src.game.ai.management import GameManagement
 from src.game.calls import OffenseCall, PlayType, Tempo
@@ -57,6 +65,15 @@ class GamePlan:
     # Share of four-man rushes that run a line game, at an even run/pass
     # guess; more on passing downs, fewer when a run is coming.
     stunt_rate: float = 0.25
+    # Pre-snap motion: share of snaps with any motion (PFF 2025: 63.9% with
+    # a shift or motion), and share with a man moving at the snap (22%).
+    motion_rate: float = 0.64
+    snap_motion_rate: float = 0.22
+    # Answers to motion: the share of man calls that bump (pass him off so
+    # it looks like zone), and of zone calls that disguise (a man follows a
+    # few yards so it looks like man).
+    bump_rate: float = 0.25
+    disguise_rate: float = 0.2
 
 
 @dataclass
@@ -109,6 +126,9 @@ def situation_fit(play: Play, s: Situation) -> float:
             w *= 1.8 if s.long else 0.3 if s.short else 1.0
         if s.hurrying:
             w *= 1.5 if play.scheme == "draw" else 0.5
+        if play.scheme == "jet":
+            # A change-up: it works because it's rare.
+            w *= 0.35 * (0.5 if s.short or s.to_goal <= 3 else 1.0)
         return w
     w = 1.0
     group = play.group
@@ -144,7 +164,7 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
         super().__init__(seed)
         self.plan = plan or GamePlan()
         self.personality = personality or Personality()
-        book = playbook or [*RUN_PLAYS, *BASE_PASS_PLAYS]
+        book = playbook or [*RUN_PLAYS, *MOTION_RUNS, *BASE_PASS_PLAYS]
         self.runs = [p for p in book if isinstance(p, RunPlay)]
         self.passes = [
             p for p in book if isinstance(p, PassPlay) and p.group != "situational"
@@ -285,8 +305,78 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
         if play is None and call.play_name == "Hail Mary":
             return dataclasses.replace(call, personnel="10")
         if play is not None:
-            return dataclasses.replace(call, personnel=play.form.personnel)
+            set_m, snap = self._motions(game, team, play, call)
+            return dataclasses.replace(
+                call,
+                personnel=play.form.personnel,
+                set_motion=set_m,
+                snap_motion=snap,
+            )
         return call
+
+    def _motions(self, game: Game, team: int, play: Play, call) -> tuple[str, str]:
+        """Motion for the call, drawn at the game plan's rates. A play built
+        on motion (Jet Sweep) brings its own. A set motion costs clock time,
+        so a hurrying offense with the clock running mostly skips it."""
+        sets, snaps = legal_motions(play)
+        if getattr(play, "snap_motion", ""):
+            snaps = []  # the play's own motion goes at the snap
+        rate = self.plan.motion_rate
+        snap_rate = self.plan.snap_motion_rate
+        # Set motion share so that sets and snap motions together make up
+        # the motion rate.
+        set_rate = max(0.0, 1 - (1 - rate) / max(1e-6, 1 - snap_rate))
+        if getattr(play, "snap_motion", ""):
+            set_rate = 0.0
+        s = game.state
+        if call.tempo == Tempo.HURRY or self.hurrying(s, team):
+            running = s.clock_status != ClockStatus.STOPPED
+            set_rate *= 0.1 if running else 0.5
+        set_m = snap = ""
+        if sets and self.rng.random() < set_rate:
+            set_m = sets[int(self.rng.integers(len(sets)))]
+        if snaps and self.rng.random() < snap_rate:
+            snap = snaps[int(self.rng.integers(len(snaps)))]
+        set_m, snap = legal_call(play, set_m, snap)
+        return set_m, snap
+
+    # -------------------------------------------------------- at the line
+
+    def audible(
+        self, game: Game, team: int, offense: OffenseCall, defense
+    ) -> OffenseCall:
+        """After a set motion, the QB's read of the coverage: check out of a
+        pass built for the other coverage into one from the same formation
+        built for this one. How often depends on the coach's Play calling."""
+        read = getattr(game, "qb_read", None)
+        play = self.by_name.get(offense.play_name)
+        if read not in ("man", "zone") or not isinstance(play, PassPlay):
+            return offense
+        if BEATS.get(play.name, read) == read:
+            return offense
+        better = [
+            p
+            for p in self.passes
+            if p.formation == play.formation
+            and BEATS.get(p.name) == read
+            and situation_fit(p, self.situation(game.state, team)) > 0.3
+        ]
+        if not better:
+            return offense
+        if self.rng.random() >= 0.3 + 0.5 * self.personality.play_calling / 100:
+            return offense
+        new = better[int(self.rng.integers(len(better)))]
+        set_m, snap = legal_call(new, offense.set_motion, offense.snap_motion)
+        if self.calls and self.calls[-1] == play.name:
+            self.calls[-1] = new.name
+        if self._pending is not None and self._pending[0] == play.name:
+            self._pending = (new.name, self._pending[1])
+        return dataclasses.replace(
+            offense,
+            play_name=new.name,
+            set_motion=offense.set_motion,
+            snap_motion=snap if set_m == offense.set_motion else "",
+        )
 
     @staticmethod
     def hail_mary_snap(s: GameState, team: int) -> bool:

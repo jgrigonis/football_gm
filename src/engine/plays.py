@@ -418,3 +418,23 @@ MOTION_RUNS = [
     ),
 ]
 RUN_PLAYS_BY_NAME = {p.name: p for p in [*RUN_PLAYS, *MOTION_RUNS]}
+
+# What each pass concept is built to beat. Rubs, crossers and one-on-one
+# shots beat man; high-low reads and sit-down routes beat zone. The QB's
+# read after a set motion checks out of a play built for the other one.
+BEATS = {
+    "Slant-Flat": "man",
+    "Mesh": "man",
+    "Y-Cross": "man",
+    "Crossers": "man",
+    "Fade": "man",
+    "Two-Point Rub": "man",
+    "Stick": "zone",
+    "Spacing": "zone",
+    "Hitch": "zone",
+    "Smash": "zone",
+    "Flood": "zone",
+    "Curl-Flat": "zone",
+    "Levels": "zone",
+    "Dagger": "zone",
+}

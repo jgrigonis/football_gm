@@ -289,9 +289,13 @@ def test_the_other_side_is_shown_before_the_snap_and_the_snap_matches():
         snap = next(e for e in game.events[n:] if e.kind == EventKind.PLAY)
         if snap.replay is None or snap.replay.dead_ball:
             continue
-        assert snap.replay.frames[0].positions[:22] == pytest.approx(
-            lu["frames"][0]["p"][:22]
-        )
+        # With motion, the picture at the line is where the set motion
+        # left them (or lined up, before a man goes in motion at the snap).
+        stages = {f["stage"]: f["p"] for f in snap.replay.presnap}
+        want = stages.get("set") or stages.get("lined_up")
+        if want is None:
+            want = snap.replay.frames[0].positions
+        assert want[:22] == pytest.approx(lu["frames"][-1]["p"][:22])
         assert [p["slot"] for p in snap.replay.players] == [
             p["slot"] for p in lu["players"]
         ]
@@ -342,4 +346,8 @@ def test_a_person_on_defense_picks_an_answer_to_motion():
 
     _, _, resolver = play(answer, team=1, seed=5)
     mine = [d for team, _, d in resolver.calls if team == 0 and d.motion_answer]
-    assert mine and all(d.motion_answer == "bump" for d in mine)
+    # The person picks a man call that bumps; the AI's zone calls on snaps
+    # the person doesn't call (tries) may disguise.
+    man = [d for d in mine if d.motion_answer in ("run", "bump")]
+    assert man and all(d.motion_answer == "bump" for d in man)
+    assert len(man) > len(mine) / 2

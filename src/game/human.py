@@ -32,6 +32,8 @@ from src.engine.defense import DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME
 from src.engine.motion import legal_call, legal_motions
 from src.engine.plays import (
     BASE_PASS_PLAYS,
+    BEATS,
+    MOTION_RUNS,
     PASS_PLAYS_BY_NAME,
     RUN_PLAYS,
     RUN_PLAYS_BY_NAME,
@@ -188,7 +190,7 @@ def _defense_answer(prompt: Prompt, answer: Answer) -> DefenseCall:
     return DefenseCall(play_name=o["id"], motion_answer=m)
 
 
-SCRIMMAGE_PLAYS = [*RUN_PLAYS, *BASE_PASS_PLAYS]
+SCRIMMAGE_PLAYS = [*RUN_PLAYS, *MOTION_RUNS, *BASE_PASS_PLAYS]
 SPECIAL = {
     "Punt": PlayType.PUNT,
     "Field Goal": PlayType.FIELD_GOAL,
@@ -544,8 +546,11 @@ class HumanCoach:
         self, game, team: int, offense: OffenseCall, defense: DefenseCall
     ) -> OffenseCall:
         """Seeing the front, check to another play from the formation. With a
-        person on defense too, they check their coverage at the same time."""
+        person on defense too, they check their coverage at the same time.
+        Not in control, the coordinator checks on the QB's read itself."""
         self._shifted = None
+        if not self.control:
+            offense = self.assistant.audible(game, team, offense, defense)
         prompts = {}
         mine = self._audible_prompt(game, team, offense, defense)
         if mine is not None:
@@ -596,6 +601,10 @@ class HumanCoach:
             for p in SCRIMMAGE_PLAYS
             if p.formation == play.formation and p.name != play.name
         ]
+        read = getattr(game, "qb_read", None)
+        if read in ("man", "zone"):
+            # Offer the concepts built for what the QB read first.
+            same.sort(key=lambda p: BEATS.get(p.name) != read)
         picks = _audibles(same)
         if not picks:
             return None
@@ -605,7 +614,7 @@ class HumanCoach:
             "label": f"Stay with {play.name}",
         }
         options = [stay, *(_play_option(p) for p in picks)]
-        hint = _audible_hint(play, picks, call.front)
+        hint = _audible_hint(play, picks, call.front, read)
         info = self._situation(game, team) | {
             "front": call.front,
             "called": play.name,
@@ -774,9 +783,14 @@ def _audibles(plays) -> list:
 LIGHT = ("Nickel", "Dime")
 
 
-def _audible_hint(play, picks, front: str):
-    """Run at a light box, throw at a heavy one; otherwise keep the call."""
+def _audible_hint(play, picks, front: str, read: str | None = None):
+    """Run at a light box, throw at a heavy one; after a motion read, out of
+    a pass built for the other coverage; otherwise keep the call."""
     run = isinstance(play, RunPlay)
+    if read in ("man", "zone") and not run and BEATS.get(play.name, read) != read:
+        fit = next((p for p in picks if BEATS.get(p.name) == read), None)
+        if fit is not None:
+            return fit
     if front in LIGHT and not run:
         return next((p for p in picks if isinstance(p, RunPlay)), play)
     if front not in LIGHT and run and front in ("Goal Line", "4-3", "3-4"):
