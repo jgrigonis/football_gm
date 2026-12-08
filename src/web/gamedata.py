@@ -45,6 +45,7 @@ def game_dict(sg: SimmedGame) -> dict:
     """The game's header and play list, without the replays themselves."""
     plays = []
     score = (0, 0)
+    out = _clock_runs_out(sg.game.events)
     for i, e in enumerate(sg.plays):
         plays.append(
             {
@@ -67,6 +68,7 @@ def game_dict(sg: SimmedGame) -> dict:
                 "score_before": list(score),
                 "score_after": list(e.score),
                 "has_replay": e.replay is not None,
+                "clock_out": id(e) in out,
             }
         )
         score = e.score
@@ -84,6 +86,22 @@ def game_dict(sg: SimmedGame) -> dict:
         "plays": plays,
         "injuries": injury_report(sg.game.events),
     }
+
+
+def _clock_runs_out(events: list[Event]) -> set[int]:
+    """Plays after which the clock ran out before another snap: the period
+    ended on the runoff, so the clock shows 0:00 once the play is over."""
+    out: set[int] = set()
+    last = None
+    for e in events:
+        if e.kind == EventKind.PLAY:
+            last = e
+        elif e.kind == EventKind.END_OF_QUARTER and last is not None:
+            out.add(id(last))
+            last = None
+        else:
+            last = None
+    return out
 
 
 def replay_dict(sg: SimmedGame, index: int) -> dict | None:
