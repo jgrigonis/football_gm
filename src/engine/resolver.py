@@ -5,6 +5,7 @@ goals), every try and every free kick (kickoffs, onside and safety kicks)
 runs in the play engine.
 """
 
+import dataclasses
 import math
 
 import numpy as np
@@ -96,7 +97,7 @@ class PlayEngineResolver:
         two_point = s.phase == Phase.TRY and kind == PlayType.TWO_POINT
         if not (scrimmage or two_point):
             return self.stub.resolve(game, offense, defense)
-        call = self._defense_call(defense, locked)
+        call = _with_answer(self._defense_call(defense, locked), defense)
         ball_on = game.try_spot(kind) if two_point else s.ball_on
         clock_play = {PlayType.KNEEL: KNEEL, PlayType.SPIKE: SPIKE}.get(kind)
         play = clock_play or self._play(offense.play_name, kind, s, two_point)
@@ -127,7 +128,17 @@ class PlayEngineResolver:
             sim = ClockPlaySim(kind.value, *args, mirror=mirror)
         else:
             sim_class = RunPlaySim if isinstance(play, RunPlay) else PassPlaySim
-            sim = sim_class(play, *args, mirror=mirror)
+            motion = (
+                offense.set_motion,
+                getattr(play, "snap_motion", "") or offense.snap_motion,
+            )
+            sim = sim_class(
+                play,
+                *args,
+                mirror=mirror,
+                motion=motion,
+                qb_read=getattr(game, "qb_read", None),
+            )
         sim.conditions = conditions
         self.last["sim"] = sim
         flags = scrimmage and not clock_play  # tries and clock plays: no flags yet
@@ -342,6 +353,15 @@ class PassOnlyCoach:
 
     def __getattr__(self, name):
         return getattr(self.coach, name)
+
+
+def _with_answer(call, defense: DefenseCall):
+    """The defensive call with the coach's answer to motion, when he gave
+    one its coverage can play."""
+    answer = getattr(defense, "motion_answer", "")
+    if answer and answer in call.answers and answer != call.motion_answer:
+        return dataclasses.replace(call, motion_answer=answer)
+    return call
 
 
 def _stamp(result: PlayResult, c: PlayConditions) -> PlayResult:

@@ -34,6 +34,8 @@ OFF_LINE = -1.1  # x at or behind this: off the line of scrimmage
 SET_TIME = 1.0  # seconds everyone holds still after a shift
 SIDELINE = 26.6  # yards from the middle of the field to each sideline
 ROOM = 0.9  # yards a mover must end clear of everyone else
+MOTION_PACE = 8.0  # yards a second a man covers in a set motion
+SNAP_PACE = 8.5  # yards a second at full speed, for timing a snap motion
 WIDE = 3.0  # how far from the ball (y) a man must start for across, jet, orbit
 
 
@@ -53,7 +55,7 @@ SET_KINDS = (MotionKind.SHIFT, MotionKind.ACROSS)
 SNAP_KINDS = (MotionKind.JET, MotionKind.ORBIT, MotionKind.SHORT)
 
 # A snap motion's man at the snap: share of his top speed.
-SNAP_SPEED = {MotionKind.JET: 0.75, MotionKind.ORBIT: 0.5, MotionKind.SHORT: 0.4}
+SNAP_SPEED = {MotionKind.JET: 0.75, MotionKind.ORBIT: 0.5, MotionKind.SHORT: 0.3}
 
 
 class IllegalMotion(ValueError):
@@ -139,8 +141,17 @@ def set_motions(spots: Spots) -> dict[str, Motion]:
     return out
 
 
-def snap_motions(spots: Spots) -> dict[str, Motion]:
-    """The snap motions this alignment allows, by name."""
+# Routes a man can run out of jet or orbit motion: on to the flat or up the
+# far sideline. In-breaking and vertical routes from where he lined up don't
+# go with it (he'd have to come back across, or run up the middle).
+MOTION_ROUTES = {"flat", "arrow", "wheel", "quick_out", "out", "checkdown"}
+
+
+def snap_motions(
+    spots: Spots, routes: dict[str, str] | None = None
+) -> dict[str, Motion]:
+    """The snap motions this alignment allows, by name. With a pass play's
+    routes, jet and orbit only for a man whose route goes with them."""
     out: dict[str, Motion] = {}
     qx = _qb_x(spots)
     for slot in _movable(spots):
@@ -152,9 +163,9 @@ def snap_motions(spots: Spots) -> dict[str, Motion]:
         jet = Motion(
             f"Jet {slot}",
             MotionKind.JET,
-            # Passing the QB at the snap, a yard in front of a shotgun QB
-            # (just behind the center's QB under center).
-            {slot: (-2.0 if qx < -3 else qx - 1.3, s * 1.0)},
+            # Passing the QB at the snap: a yard in front of a shotgun QB,
+            # just behind one under center.
+            {slot: (qx + 1.0 if qx < -3 else qx - 1.3, s * 1.0)},
             heading=(0.0, -s),
             speed=SNAP_SPEED[MotionKind.JET],
         )
@@ -169,11 +180,13 @@ def snap_motions(spots: Spots) -> dict[str, Motion]:
         short = Motion(
             f"Short {slot}",
             MotionKind.SHORT,
-            {slot: (x, y - s * 2.5)},
+            {slot: (x, y - s * 1.2)},
             heading=(0.0, -s),
             speed=SNAP_SPEED[MotionKind.SHORT],
         )
-        for m in (short,) if tight_end else (jet, orbit, short):
+        fits = routes is None or routes.get(slot) in MOTION_ROUTES | {"stalk", None}
+        across = not tight_end and fits
+        for m in (jet, orbit, short) if across else (short,):
             if _fits(spots, m):
                 out[m.name] = m
     return out
@@ -247,11 +260,40 @@ class MotionPlan:
     def any(self) -> bool:
         return self.set_motion is not None or self.snap_motion is not None
 
+    @property
+    def set_seconds(self) -> float:
+        """How long the set motion takes, the one-second set included: the
+        time it runs off the play clock (0 without one)."""
+        if self.set_motion is None:
+            return 0.0
+        far = max(
+            ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
+            for s in self.set_motion.movers
+            for (ax, ay), (bx, by) in [(self.before[s], self.after_set[s])]
+        )
+        return min(max(far / MOTION_PACE, 1.0), 3.0) + SET_TIME
+
+    @property
+    def snap_seconds(self) -> float:
+        """How long the man in motion has been moving at the snap."""
+        m = self.snap_motion
+        if m is None:
+            return 0.0
+        s = m.movers[0]
+        (ax, ay), (bx, by) = self.after_set[s], self.at_snap[s]
+        far = ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
+        return min(max(far / (m.speed * SNAP_PACE), 0.4), 2.5)
+
 
 NO_MOTION = ""
 
 
-def plan(spots: Spots, set_name: str = "", snap_name: str = "") -> MotionPlan:
+def plan(
+    spots: Spots,
+    set_name: str = "",
+    snap_name: str = "",
+    routes: dict[str, str] | None = None,
+) -> MotionPlan:
     """Work out a call's motion. Raises IllegalMotion for one the formation
     doesn't offer (the snap motion is looked up after the set motion)."""
     set_m = snap_m = None
@@ -263,7 +305,7 @@ def plan(spots: Spots, set_name: str = "", snap_name: str = "") -> MotionPlan:
         after = _check(spots, set_m)
     at_snap = dict(after)
     if snap_name:
-        snap_m = snap_motions(after).get(snap_name)
+        snap_m = snap_motions(after, routes).get(snap_name)
         if snap_m is None:
             raise IllegalMotion(f"no snap motion {snap_name!r} from here")
         at_snap = _check(after, snap_m)

@@ -22,11 +22,12 @@ import numpy as np
 
 from src.engine.conditions import CALM, PlayConditions
 from src.engine.players import Lineup, Player, Skill
-from src.engine.defense import DefenseCall, Zone, set_defense
+from src.engine.defense import DefenseCall, Zone
 from src.engine.formations import OL, mirrored
 from src.engine.adjust import RouteReads
 from src.engine.concepts import Concepts
 from src.engine.mistakes import Mistakes
+from src.engine.motionsim import PreSnapMotion
 from src.engine.stunts import Stunts
 from src.engine.plays import ROUTES, SIT_ROUTES, STALK, PassPlay
 from src.engine.replay import Body, Frame, Replay, player_rows
@@ -88,7 +89,7 @@ class Ball:
         return float(xy[0]), float(xy[1]), float(z)
 
 
-class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts):
+class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
     """Runs one pass play. Build it, call run(), read result and replay."""
 
     # A tackled carrier keeps this share of his speed for this many seconds
@@ -112,6 +113,8 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts):
         ball_on: int,
         rng: np.random.Generator,
         mirror: bool = False,
+        motion: tuple[str, str] = ("", ""),
+        qb_read: str | None = None,
     ):
         self.play = play
         self.call = call
@@ -119,7 +122,10 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts):
         spots = play.form.spots
         if mirror:
             spots = mirrored(spots)
-        self.setup = set_defense(call, spots)
+        # Pre-snap motion: the set motion and the man in motion at the snap
+        # (see motionsim), and what the QB read at the line, if anything.
+        self.qb_read = qb_read
+        spots, self.setup = self._plan_motion(call, spots, defense, motion, rng)
         self.ball_on = ball_on
         self.yards_to_goal = 100 - ball_on
         self.rng = rng
@@ -164,6 +170,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts):
         self.catch_x = 0.0
         self.tackled_at: float | None = None
         self.fumble = False
+        self._start_motion()
 
         self._setup_routes()
         self._setup_protection()
@@ -184,6 +191,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts):
             players=player_rows(self.slots, self.team, p),
             personnel=play.form.personnel,
             front=call.front,
+            presnap=self._presnap_frames(),
         )
         self._record()
 
@@ -200,6 +208,8 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts):
             i = self.index[slot]
             x0, y0 = self.pos[i]
             out = 1.0 if y0 > 0.5 else -1.0
+            if slot == self.motion.snap_mover:
+                out = 1.0 if self.vel[i][1] >= 0 else -1.0  # where he's headed
             pts = []
             for dx, dout in ROUTES[route]:
                 y = float(np.clip(y0 + dout * out, -SIDELINE + 1.2, SIDELINE - 1.2))
@@ -508,13 +518,14 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts):
 
     def _man_extra_delay(self, receiver: int, defender: int) -> int:
         """Route running buys separation: a late read at the break."""
+        motion = self._motion_delay(defender)  # trailing a man in motion
         bt = self.break_time.get(receiver)
         if bt is None or self.t - bt > 0.6:
-            return 0
+            return motion
         edge = self.skill(receiver, Skill.ROUTE_RUNNING) - self.skill(
             defender, Skill.MAN_COVERAGE
         )
-        return max(0, round((0.22 + edge * 0.006) / DT))
+        return motion + max(0, round((0.22 + edge * 0.006) / DT))
 
     def _decide_man(self, i: int) -> tuple[np.ndarray, float]:
         r = self.man[i]

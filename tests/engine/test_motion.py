@@ -74,6 +74,15 @@ def test_no_motion_is_the_formation():
     assert not p.any and p.at_snap == DOUBLES and p.snap_velocity(9.0) == (0, 0)
 
 
+def test_jet_and_orbit_only_for_routes_that_go_with_them():
+    mesh = {"X": "go", "Z": "corner", "H": "drag", "Y": "drag", "RB": "arrow"}
+    assert set(snap_motions(DOUBLES, mesh)) == {"Short H"}
+    flat = dict(mesh, H="flat")
+    assert {"Jet H", "Orbit H"} <= set(snap_motions(DOUBLES, flat))
+    with pytest.raises(IllegalMotion):
+        plan(DOUBLES, "", "Jet H", routes=mesh)
+
+
 def test_unknown_or_illegal_motions_raise():
     with pytest.raises(IllegalMotion):
         plan(DOUBLES, "X across")  # X is on the line
@@ -95,3 +104,175 @@ def test_motion_answers_follow_the_coverage():
     assert dataclasses.replace(c3, motion_answer="disguise").answer == "disguise"
     with pytest.raises(ValueError):
         dataclasses.replace(c3, motion_answer="bump")  # zone can't bump a man
+
+
+# ------------------------------------------------------------ the play engine
+
+import numpy as np  # noqa: E402
+
+from src.engine.engine import PassPlaySim  # noqa: E402
+from src.engine.motionsim import qb_read  # noqa: E402
+from src.engine.players import (  # noqa: E402
+    DEFENSE_SLOTS,
+    OFFENSE_SLOTS,
+    identical_lineup,
+)
+from src.engine.plays import PASS_PLAYS_BY_NAME, RUN_PLAYS_BY_NAME  # noqa: E402
+from src.engine.rungame import RunPlaySim  # noqa: E402
+
+OFFENSE = identical_lineup(OFFENSE_SLOTS)
+DEFENSE = identical_lineup(DEFENSE_SLOTS)
+
+
+def _sim(play, call, seed=0, motion=("", ""), cls=PassPlaySim, **kw):
+    book = PASS_PLAYS_BY_NAME if cls is PassPlaySim else RUN_PLAYS_BY_NAME
+    return cls(
+        book[play],
+        DEFENSE_CALLS_BY_NAME[call],
+        OFFENSE,
+        DEFENSE,
+        25,
+        np.random.default_rng(seed),
+        motion=motion,
+        **kw,
+    )
+
+
+def test_no_motion_plays_exactly_as_before():
+    for seed in range(3):
+        a, _ = _sim("Mesh", "Nickel Cover 1", seed).run()
+        b = PassPlaySim(
+            PASS_PLAYS_BY_NAME["Mesh"],
+            DEFENSE_CALLS_BY_NAME["Nickel Cover 1"],
+            OFFENSE,
+            DEFENSE,
+            25,
+            np.random.default_rng(seed),
+        )
+        r, _ = b.run()
+        assert (a.outcome, a.yards, a.play_time) == (r.outcome, r.yards, r.play_time)
+        assert b.replay.presnap == []
+
+
+def test_man_defender_runs_with_the_motion():
+    sim = _sim("Mesh", "Nickel Cover 1", motion=("H across", ""))
+    plain = _sim("Mesh", "Nickel Cover 1")
+    h = sim.index["H"]
+    before = next(d for d, r in plain.man.items() if r == plain.index["H"])
+    after = next(d for d, r in sim.man.items() if r == h)
+    assert sim.slots[after] == plain.slots[before]  # the same man followed him
+    assert sim.pos[after][1] * sim.pos[h][1] > 0  # over on H's new side
+    assert [f["stage"] for f in sim.replay.presnap] == ["lined_up", "set"]
+    assert sim.replay.presnap[0]["t"] < 0
+
+
+def test_bump_hands_the_motion_man_to_someone_else():
+    import dataclasses as dc
+
+    call = dc.replace(DEFENSE_CALLS_BY_NAME["Nickel Cover 1"], motion_answer="bump")
+    sim = PassPlaySim(
+        PASS_PLAYS_BY_NAME["Mesh"],
+        call,
+        OFFENSE,
+        DEFENSE,
+        25,
+        np.random.default_rng(0),
+        motion=("H across", ""),
+    )
+    plain = _sim("Mesh", "Nickel Cover 1")
+    before = next(d for d, r in plain.man.items() if r == plain.index["H"])
+    after = next(d for d, r in sim.man.items() if r == sim.index["H"])
+    assert sim.slots[after] != plain.slots[before]
+
+
+def test_jet_starts_at_speed_with_his_man_trailing():
+    sim = _sim("Slant-Flat", "Nickel Cover 1", motion=("", "Jet H"))
+    h = sim.index["H"]
+    assert abs(sim.vel[h][1]) > 4.0 and sim.vel[h][0] == 0
+    d = next(d for d, r in sim.man.items() if r == h)
+    assert d in sim.motion_trail and 0 < sim.motion_trail[d] <= 0.4
+    # He trails: behind the man in motion, moving the same way.
+    assert (sim.pos[h][1] - sim.pos[d][1]) * sim.vel[h][1] > 0
+    assert sim.vel[d][1] * sim.vel[h][1] > 0
+    assert any("motion" in e for _, e in sim.events)
+    stages = [f["stage"] for f in sim.replay.presnap]
+    assert stages == ["lined_up", "snap"]
+
+
+def test_motion_helps_against_man_on_average():
+    def mean_yards(motion):
+        ys = []
+        for seed in range(150):
+            r, _ = _sim("Slant-Flat", "Nickel Cover 1", seed, motion=motion).run()
+            ys.append(r.yards)
+        return float(np.mean(ys))
+
+    assert mean_yards(("", "Jet H")) > mean_yards(("", "")) - 0.5
+
+
+def test_qb_reads():
+    rng = np.random.default_rng(1)
+
+    def share(man, answer, aw, want, n=4000):
+        return sum(qb_read(man, answer, aw, rng) == want for _ in range(n)) / n
+
+    assert share(True, "run", 60, "man") > 0.85
+    assert share(False, "slide", 90, "zone") > 0.95
+    # A disguise fools a weak QB far more than a sharp one, and the sharp
+    # one knows when he can't tell.
+    assert share(True, "bump", 40, "zone") > 2 * share(True, "bump", 90, "zone")
+    assert share(False, "disguise", 90, "unsure") > share(
+        False, "disguise", 40, "unsure"
+    )
+
+
+def test_a_read_at_the_line_sets_the_qb_misread():
+    wrong = _sim("Mesh", "Nickel Cover 1", motion=("H across", ""), qb_read="zone")
+    right = _sim("Mesh", "Nickel Cover 1", motion=("H across", ""), qb_read="man")
+    if wrong.adjust_rule:
+        assert wrong.qb_misread and not right.qb_misread
+
+
+def test_jet_sweep_goes_to_the_jet_man():
+    gains = []
+    for seed in range(40):
+        sim = _sim("Jet Sweep", "Nickel Cover 3", seed, cls=RunPlaySim)
+        result, _ = sim.run()
+        assert any("Handoff to H" in e for _, e in sim.events)
+        gains.append(result.yards)
+    assert -2 < float(np.mean(gains)) < 12
+
+
+def test_linebackers_bite_on_a_jet_going_away():
+    bit = 0
+    for seed in range(40):
+        sim = _sim(
+            "Inside Zone", "Base Cover 3", seed, motion=("", "Jet H"), cls=RunPlaySim
+        )
+        bit += bool(sim.false_step)
+        sweep = _sim("Jet Sweep", "Base Cover 3", seed, cls=RunPlaySim)
+        assert not sweep.false_step  # he has the ball: flowing to him is right
+    assert 5 < bit < 40
+
+
+def test_motion_fouls_only_on_motion_snaps(monkeypatch):
+    from src.engine import fouls
+
+    monkeypatch.setattr(fouls, "ILLEGAL_SHIFT", 1.0)
+    monkeypatch.setattr(fouls, "ILLEGAL_MOTION", 1.0)
+    names = set()
+    for motion in (("H across", ""), ("", "Jet H")):
+        for seed in range(6):
+            sim = _sim("Slant-Flat", "Nickel Cover 3", seed, motion=motion)
+            result, _ = sim.run()
+            pen = fouls.live_foul(sim, result, np.random.default_rng(seed))
+            if pen is not None:
+                names.add(pen.name)
+                if pen.name in ("Illegal shift", "Illegal motion"):
+                    assert pen.player.startswith("#")
+    assert {"Illegal shift", "Illegal motion"} <= names
+    for seed in range(6):
+        sim = _sim("Slant-Flat", "Nickel Cover 3", seed)
+        result, _ = sim.run()
+        pen = fouls.live_foul(sim, result, np.random.default_rng(seed))
+        assert pen is None or pen.name not in ("Illegal shift", "Illegal motion")

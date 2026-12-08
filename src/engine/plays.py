@@ -360,6 +360,7 @@ SCHEMES = (
     "toss",
     "draw",
     "sneak",
+    "jet",  # a sweep to the man in jet motion, handed off as he passes
 )
 
 
@@ -373,6 +374,8 @@ class RunPlay:
     handoff: float = 0.55  # seconds after the snap
     # Plays are written going right; mirroring sends them left.
     tags: tuple[str, ...] = field(default=())
+    # A motion the play is built on (a jet sweep needs its jet): always run.
+    snap_motion: str = ""
 
     @property
     def form(self) -> Formation:
@@ -401,4 +404,17 @@ RUN_PLAYS = [
         tags=("short",),
     ),
 ]
-RUN_PLAYS_BY_NAME = {p.name: p for p in RUN_PLAYS}
+# Runs built on pre-snap motion. H comes from the left in jet motion and
+# takes it around the right end.
+MOTION_RUNS = [
+    RunPlay(
+        "Jet Sweep",
+        "Shotgun Doubles",
+        "jet",
+        aim=8.0,
+        carrier="H",
+        handoff=0.15,
+        snap_motion="Jet H",
+    ),
+]
+RUN_PLAYS_BY_NAME = {p.name: p for p in [*RUN_PLAYS, *MOTION_RUNS]}

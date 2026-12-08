@@ -55,6 +55,7 @@ FLAGGED = {
     "False start": ("LT", "LG", "C", "RG", "RT", "Y", "X", "Z"),
     "Illegal formation": ("LT", "LG", "C", "RG", "RT"),
     "Illegal shift": ("X", "Z", "H", "Y"),
+    "Illegal motion": ("H", "Y", "W"),
     "Delay of game": ("QB",),
     "Intentional grounding": ("QB",),
     "Offensive pass interference": ("X", "Z", "H", "Y"),
