@@ -50,6 +50,10 @@ class Event:
     # (RBs then TEs) and the defense's front.
     personnel: str = ""
     front: str = ""
+    # The two calls by name (the offense's play, the defense's call), as
+    # both staffs see them on film after the snap; empty when none was named.
+    play: str = ""
+    call: str = ""
     # Its pre-snap motion: the set motion and the man in motion at the snap.
     set_motion: str = ""
     snap_motion: str = ""

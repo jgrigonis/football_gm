@@ -240,7 +240,8 @@ def test_jet_sweep_goes_to_the_jet_man():
         result, _ = sim.run()
         assert any("Handoff to H" in e for _, e in sim.events)
         gains.append(result.yards)
-    assert -2 < float(np.mean(gains)) < 12
+    # The median: two or three breakaways in forty swing the mean by 3 yards.
+    assert -2 < float(np.median(gains)) < 12
 
 
 def test_linebackers_bite_on_a_jet_going_away():

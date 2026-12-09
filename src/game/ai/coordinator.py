@@ -35,7 +35,8 @@ from src.engine.plays import (
     PassPlay,
     RunPlay,
 )
-from src.game.ai.defense import DefensiveCalls, success
+from src.game.ai import film
+from src.game.ai.defense import FILM_WEIGHT, DefensiveCalls, down_bucket, success
 from src.game.ai.management import GameManagement
 from src.game.calls import OffenseCall, PlayType, Tempo
 from src.game.events import EventKind
@@ -186,6 +187,8 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
         self.results: dict[str, list[bool]] = {}  # play -> successes
         self._pending: tuple[str, int] | None = None  # (play, team)
         self._seen = 0  # game events already read
+        # The opponent's defensive calls against us, by down bucket.
+        self.opp_calls: dict[str, dict[str, float]] = {}
         self.by_name = {p.name: p for p in (*self.runs, *self.passes)}
         self._keep = ""  # personnel to stay in this snap (no-huddle)
         self._trap = False  # going no-huddle to keep a light front on the field
@@ -204,7 +207,11 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
                 continue  # a two-point try
             if e.team != team:
                 self._observe_offense(e)
-            elif self._pending is not None:
+                continue
+            if e.call:
+                seen = self.opp_calls.setdefault(down_bucket(e.down, e.distance), {})
+                seen[e.call] = seen.get(e.call, 0.0) + 1
+            if self._pending is not None:
                 ok = success(e.down, e.distance, e.yards) and not e.turnover
                 self.results.setdefault(self._pending[0], []).append(ok)
                 self._pending = None
@@ -231,6 +238,14 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
     def self_scout(self, play: Play) -> float:
         recent = self.calls[-SELF_SCOUT_WINDOW:].count(play.name)
         return 0.6**recent
+
+    def film(self, s: GameState, names: list[str]) -> dict[str, float]:
+        """Points each play gains against the calls this defense keeps
+        making on this kind of down, beyond an even mix (the matchup
+        table). Nothing until they show a habit."""
+        bucket = down_bucket(s.down, s.distance)
+        seen = self.opp_calls.get(bucket)
+        return film.offense_edge(bucket, seen, names) if seen else {}
 
     def matchup(self, play: Play) -> float:
         """Hook for attacking a ratings edge (our best receiver against
@@ -268,6 +283,9 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
             w *= self.plan.favorites.get(p.name, 1.0)
             w *= self.working(p) * self.self_scout(p) * self.matchup(p)
             out[p.name] = w
+        adapt = self.personality.adaptability / 100.0
+        for name, edge in self.film(game.state, list(out)).items():
+            out[name] *= math.exp(FILM_WEIGHT * adapt * edge)
         if self._keep:
             # A substitution gives the defense time to match.
             kept = {

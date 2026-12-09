@@ -141,6 +141,8 @@ class Game:
         # The front the defense must stay in: set when the offense goes
         # no-huddle without changing personnel, so the defense can't sub.
         self.locked_front = ""
+        # The defense's call for the snap being applied, for the log.
+        self.snap_defense = None
         # This snap's set motion as the coaches saw it (see the resolver's
         # show_motion), and the offense's QB's read of the coverage from it.
         self.motion_view: dict | None = None
@@ -225,7 +227,9 @@ class Game:
         if shift is not None:
             defense = shift(self, s.defense, defense, offense)
         result = self.resolver.resolve(self, offense, defense)
+        self.snap_defense = defense
         self.apply(offense, result, runoff)
+        self.snap_defense = None
         self.check_invariants()
 
     # ----------------------------------------------------------- personnel
@@ -954,6 +958,8 @@ class Game:
                 front=result.front or getattr(result.replay, "front", ""),
                 set_motion=result.set_motion,
                 snap_motion=result.snap_motion,
+                play=call.play_name,
+                call=getattr(getattr(self, "snap_defense", None), "play_name", ""),
                 injuries=injuries,
                 score=(s.score[0], s.score[1]),
                 replay=result.replay,

@@ -69,6 +69,61 @@ def _intercept_time(rel: np.ndarray, v: np.ndarray, speed: float) -> float:
     return min(good) if good else 9.0
 
 
+# Long balls: a receiver tracking one runs at TRACKING of his top speed, and
+# a defender in phase can play it from further away the longer it hangs
+# (see phase_reach). In that extra reach he breaks it up PHASE_PBU of the
+# time at most and picks it PHASE_INT; and of the contests within his
+# reach, HANG_PICK_CUT of the picks become breakups at 2 s of hang.
+TRACK_HANG = 1.0
+TRACKING = 0.92
+PHASE_HANG = 0.7
+PHASE_PER_SECOND = 1.2
+PHASE_MAX = 1.6
+PHASE_PBU = 0.45
+PHASE_INT = 0.08
+HANG_PICK_CUT = 0.6
+# The QB's clock (seconds): this long after the concept's last downfield
+# read opens he stops working the progression and takes the best he has,
+# into a window as tight as CLOCK_BAR yards; CLOCK_GRACE later he throws it
+# away.
+CLOCK_AFTER_LAST = 0.7
+CLOCK_MIN = 2.4
+CLOCK_MAX = 3.4
+CLOCK_GRACE = 1.4
+CLOCK_BAR = -1.0
+# Yards of window he needs to get it off with a rusher on him.
+PRESSURE_BAR = -0.1
+# Yards of window the QB gives up per yard of depth past 5 (and at most):
+# a catch deep is worth a tighter window.
+DEPTH_ALLOWANCE = 0.2
+DEPTH_ALLOWANCE_MAX = 3.0
+# Share of a long ball's extra contest (phase_reach) the QB sees coming.
+QB_PHASE_SHARE = 0.5
+SHORT_SCATTER = 0.23  # yards: a throw's scatter before distance adds to it
+# A deep zone defender whose deepest threat stops short comes down to
+# keep SQUEEZE_CUSHION yards on him, but no shallower than SQUEEZE_DEPTH
+# of his landmark's depth.
+SHORT_STOP_SPEED = 1.5
+SQUEEZE_CUSHION = 3.0
+SQUEEZE_DEPTH = 0.55
+# Seconds ahead a deep defender projects a vertical release, and of a
+# receiver's vertical speed he keeps as cushion over him (past 3.5 yards).
+DEEP_READ_AHEAD = 1.0
+DEEP_CUSHION_LEAD = 0.8
+# A pursuer expects a carrier who is barely moving to head upfield at this
+# share of his top speed.
+UPFIELD_GUESS = 0.4
+# Blocking for a carrier: how much the blocker's own distance to a
+# pursuer counts against him, next to the pursuer's distance to the ball.
+BLOCK_REACH_WEIGHT = 0.5
+MIN_REACTION = 0.1  # seconds: nobody reads a play faster than this
+
+
+def phase_reach(hang: float) -> float:
+    """Extra yards a defender can play a ball from, for its hang time."""
+    return min(PHASE_MAX, PHASE_PER_SECOND * max(0.0, hang - PHASE_HANG))
+
+
 @dataclass
 class Ball:
     start: np.ndarray
@@ -103,6 +158,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
     BAT_CHANCE = 0.1
     # The weather on this play; the resolver sets it before run().
     conditions: PlayConditions = CALM
+    recognition: float = 0.0  # kicks and other sims built without one
 
     def __init__(
         self,
@@ -115,9 +171,14 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
         mirror: bool = False,
         motion: tuple[str, str] = ("", ""),
         qb_read: str | None = None,
+        recognition: float = 0.0,
     ):
         self.play = play
         self.call = call
+        # Seconds the defense reads this play sooner, from having seen it
+        # (or its like) lately: an offense that keeps calling the same
+        # thing gets read faster (see the resolver).
+        self.recognition = recognition
         self.mirror = mirror
         spots = play.form.spots
         if mirror:
@@ -154,7 +215,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
         self.top_speed = np.array([pl.top_speed for pl in p])
         self.accel = np.array([pl.acceleration for pl in p])
         self.mass = np.array([pl.weight for pl in p])
-        self.delay_ticks = [max(1, round(pl.reaction_delay / DT)) for pl in p]
+        self.delay_ticks = [max(1, round(self.reaction(i) / DT)) for i in range(self.n)]
         self.body = [Body.RUNNING] * self.n
         self.body_until = [0.0] * self.n
         self.last_tackle_try = [-9.0] * self.n
@@ -318,6 +379,14 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
 
     def skill(self, i: int, s: Skill) -> float:
         return self.players[i].skill(s)
+
+    def reaction(self, i: int) -> float:
+        """Seconds behind the play: his own reaction, less what the defense
+        has learned of this play."""
+        delay = self.players[i].reaction_delay
+        if self.team[i] != OFFENSE:
+            delay = max(MIN_REACTION, delay - self.recognition)
+        return delay
 
     def perceived(self, i: int, j: int, extra_ticks: int = 0) -> np.ndarray:
         k = max(0, len(self.history) - 1 - self.delay_ticks[i] - extra_ticks)
@@ -490,9 +559,13 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
                 # short of it.
                 end = self.ball.end
                 to = end - self.pos[i]
+                # Tracking a long ball over his shoulder costs him a step: a
+                # man running with him, playing through his hands, closes.
+                hang = self.ball.arrive_t - self.ball.launch_t
+                effort = TRACKING if hang > TRACK_HANG else 1.0
                 if math.hypot(to[0], to[1]) > 1.0:
-                    return end + _unit(to) * 2.0, 1.0
-                return end, 1.0
+                    return end + _unit(to) * 2.0, effort
+                return end, effort
         self._check_adjust(i)
         pts = self.route_points[i]
         step = self.route_step[i]
@@ -564,10 +637,15 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
             if self.slots[r] == "RB" and self.t < self.play.rb_release_time:
                 continue
             rp = self.perceived(i, r)
-            if abs(rp[1] - lm[1]) > z.width:
+            # A deep zone on one side runs all the way to the sideline.
+            to_sideline = z.deep and abs(lm[1]) > 3 and rp[1] * lm[1] > 0
+            outside = to_sideline and abs(rp[1]) > abs(lm[1])
+            if abs(rp[1] - lm[1]) > z.width and not outside:
                 continue
             if z.deep:
-                if rp[0] < lm[0] - 9:
+                # A man releasing vertically is a deep threat a second early.
+                ahead = rp[0] + max(self.perceived_vel(i, r)[0], 0.0) * DEEP_READ_AHEAD
+                if ahead < lm[0] - 9:
                     continue
                 score = rp[0]  # the deepest threat
             else:
@@ -582,7 +660,14 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
         rp = best[2]
         rv = self.perceived_vel(i, best[1])
         if z.deep:
-            depth = max(lm[0], rp[0] + 3.5 + max(rv[0], 0.0) * 0.8)
+            over = rp[0] + 3.5 + max(rv[0], 0.0) * DEEP_CUSHION_LEAD
+            if rv[0] < SHORT_STOP_SPEED and self.t > 1.0 and rp[0] < lm[0] - 6:
+                # The deepest man in his area has stopped short (a hitch, a
+                # curl): with nobody else going deep there, he stops bailing
+                # and squeezes down on him, keeping a cushion.
+                depth = max(over + SQUEEZE_CUSHION, lm[0] * SQUEEZE_DEPTH)
+            else:
+                depth = max(lm[0], over)
             target = np.array([depth, lm[1] + 0.6 * (rp[1] + rv[1] * 0.4 - lm[1])])
         else:
             target = lm + 0.7 * (rp + rv * 0.3 - lm)
@@ -592,7 +677,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
         b = self.ball
         if b is None or b.throwaway:
             return False
-        delay = self.players[i].reaction_delay
+        delay = self.reaction(i)
         if i in self.zones:
             delay -= (self.skill(i, Skill.ZONE_COVERAGE) - 50) * 0.002
         if self.t < b.launch_t + delay:
@@ -605,7 +690,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
         b = self.ball
         if b is None or b.throwaway or b.target < 0:
             return False
-        if self.t < b.launch_t + self.players[i].reaction_delay:
+        if self.t < b.launch_t + self.reaction(i):
             return False
         return _dist(self.pos[i], b.end) < 25.0
 
@@ -620,32 +705,49 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
             del self.run_blocks[i]
         if self.team[i] != self.team[c]:
             cp = self.perceived(i, c)
-            cv = self.perceived_vel(i, c)
+            cv = self._expected_run(c, self.perceived_vel(i, c))
             here = self.pos[i]
             if _dist(here, self.pos[c]) < 3.0:
                 # Up close a defender plays the body in front of him.
-                aim = self.pos[c] + self.vel[c] * 0.15
+                aim = self.pos[c] + self._expected_run(c, self.vel[c]) * 0.15
             else:
                 # Take a pursuit angle: run to where he'll be, allowing for
                 # seeing him a moment late.
-                cp = cp + cv * self.players[i].reaction_delay
+                cp = cp + cv * self.reaction(i)
                 t_hit = _intercept_time(cp - here, cv, self.top_speed[i])
                 aim = cp + cv * min(t_hit, 2.5)
             # Run through the spot, not to it: a chaser who eases up as he
             # nears a moving target never closes the last few yards.
             return here + _unit(aim - here) * max(_dist(aim, here), 9.0), 1.0
-        # Teammates of the carrier block the nearest pursuer.
+        # Teammates of the carrier block a pursuer in front of him: one they
+        # can get to, nearest his path. A man chasing from behind is left
+        # alone; a block there is a block in the back.
+        d_c = 1.0 if self.team[c] == OFFENSE else -1.0
         best = None
         for j in self.opponents(i):
             if self.body[j] != Body.RUNNING:
                 continue
             d = _dist(self.pos[j], self.pos[c])
-            if d < 12 and (best is None or d < best[0]):
-                best = (d, j)
+            if d >= 12 or (self.pos[j][0] - self.pos[c][0]) * d_c < -0.5:
+                continue
+            score = d + BLOCK_REACH_WEIGHT * _dist(self.pos[j], self.pos[i])
+            if best is None or score < best[0]:
+                best = (score, j)
         if best is None:
             return self.pos[c], 0.5
         j = best[1]
         return self.pos[j] + _unit(self.pos[c] - self.pos[j]) * 0.8, 1.0
+
+    def _expected_run(self, c: int, vel: np.ndarray) -> np.ndarray:
+        """Where a pursuer expects the carrier to go: his current velocity,
+        but a man who has just caught it or is barely moving is going to
+        turn upfield, so the pursuer keeps leverage on that instead of
+        running at where he stands."""
+        d = 1.0 if self.team[c] == OFFENSE else -1.0
+        speed = math.hypot(vel[0], vel[1])
+        settled = min(1.0, speed / max(self.top_speed[c] * 0.7, 1e-6))
+        upfield = np.array([d * self.top_speed[c] * UPFIELD_GUESS, 0.0])
+        return vel * settled + upfield * (1 - settled)
 
     def _decide_carrier(self, i: int) -> tuple[np.ndarray, float]:
         if self.body[i] == Body.TACKLING:
@@ -892,34 +994,54 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
                 if self.read_started is None:
                     self.read_started = self.t
                 r = self.index[slot]
-                if self._judged(r) >= self._throw_bar():
+                if self._judged(r) >= self._throw_bar() - self._depth_allowance(r):
                     self._decide_throw(r)
                     return
                 if self.t - self.read_started > 0.45:
                     self.read_idx += 1
                     self.read_started = None
-        if self.under_pressure or self.read_idx >= len(reads) or self.t > 4.0:
+        clock = self._clock()
+        if self.under_pressure or self.read_idx >= len(reads) or self.t > clock:
             # Under pressure he only has time for the read he's on and the
             # next one; once through the progression he takes the best.
-            if self.under_pressure and self.read_idx < len(reads):
+            if self.under_pressure and self.read_idx < len(reads) and self.t <= clock:
+                # The read he's on and the next one.
                 near = {s for s, _ in reads[self.read_idx : self.read_idx + 2]}
                 options = [(s, t) for s, t in available if s in near]
             else:
                 options = available
             best = max(
-                ((self._judged(self.index[s]), self.index[s]) for s, _ in options),
+                (
+                    (
+                        self._judged(self.index[s])
+                        + self._depth_allowance(self.index[s]),
+                        self.index[s],
+                    )
+                    for s, _ in options
+                ),
                 key=lambda c: c[0],
                 default=(-99.0, -1),
             )
-            bar = -0.5 if self.under_pressure else -0.6
+            bar = PRESSURE_BAR if self.under_pressure else -0.6
+            if self.t > clock:
+                bar = CLOCK_BAR  # time's up: he'll fit it into a tighter window
             if best[0] >= bar:
                 self._decide_throw(best[1])
-            elif self.t > 4.5 or (
+            elif self.t > clock + CLOCK_GRACE or (
                 self.under_pressure
                 and self.rng.random()
                 < (0.008 + 0.0002 * self.skill(qb, Skill.COMPOSURE))
             ):
                 self._throw_away()
+
+    def _clock(self) -> float:
+        """The clock in the QB's head: once it runs out he stops working
+        the progression, takes the best he has (often the checkdown) and,
+        a beat later, throws it away. It runs a beat past the concept's
+        last downfield read; a sharp QB keeps it tighter."""
+        last = max((rt for s, rt in self.reads if s != "RB"), default=1.0)
+        clock = min(CLOCK_MAX, max(CLOCK_MIN, last + CLOCK_AFTER_LAST))
+        return clock - (self.skill(self.qb, Skill.AWARENESS) - 60) * 0.004
 
     def _judged(self, r: int) -> float:
         """The window as the QB judges it: the real cushion plus his error
@@ -930,6 +1052,13 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
             sd = 0.3 + (100 - self.skill(self.qb, Skill.AWARENESS)) * 0.012
             err = self.window_err[r] = float(self.rng.normal(0, sd))
         return self._cushion(r) + err
+
+    def _depth_allowance(self, r: int) -> float:
+        """A tighter window is worth throwing into the further downfield
+        the receiver is: an incompletion costs a down, a catch there is a
+        big gain."""
+        depth = float(self.pos[r][0])
+        return min(DEPTH_ALLOWANCE_MAX, max(0.0, depth - 5.0) * DEPTH_ALLOWANCE)
 
     def _throw_bar(self) -> float:
         # Higher Awareness waits for a cleaner window.
@@ -1001,6 +1130,8 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
         qb = self.qb
         aim, flight = self._aim(r, qb)
         arrive = flight + self._release_time()
+        # A long ball gives the defense time; the QB allows for part of it.
+        extra = QB_PHASE_SHARE * phase_reach(flight)
         qb_pos = self.pos[qb]
         seg = aim - qb_pos
         seg_len2 = float(seg @ seg) or 1e-6
@@ -1011,14 +1142,14 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
                 continue
             dp = self.perceived(qb, j)
             dv = self.perceived_vel(qb, j)
-            react = self.players[j].reaction_delay + 0.1
+            react = self.reaction(j) + 0.1
             window = max(0.0, arrive - react)
             # Either he keeps running his path and adjusts late, or he
             # breaks straight for the spot once he reads the throw.
             ahead = dp + dv * arrive
             follow = _dist(ahead, aim) - self.top_speed[j] * window * 0.5
             breaks = _dist(dp, aim) - self.top_speed[j] * window * 0.85
-            best = min(best, min(follow, breaks) - self.players[j].reach)
+            best = min(best, min(follow, breaks) - self.players[j].reach - extra)
             if j in self.rushers:
                 continue
             rel = dp - qb_pos
@@ -1042,7 +1173,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
             if dist < 15
             else self.skill(qb, Skill.DEEP_ACCURACY)
         )
-        sd = 0.3 + dist * (0.03 + (70 - acc_skill) * 0.0006)
+        sd = SHORT_SCATTER + dist * (0.03 + (70 - acc_skill) * 0.0006)
         sd += max(0.0, dist - 15) * 0.02  # the long ball sprays more
         if self.under_pressure:
             sd *= 1.0 + (100 - self.skill(qb, Skill.COMPOSURE)) * 0.01
@@ -1136,16 +1267,30 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
                 if self.body[j] in (Body.RUNNING, Body.STUMBLING)
             ),
         )
+        # The longer the ball hangs, the more time a defender in phase has
+        # to find it and get a hand in.
+        hang = b.arrive_t - b.launch_t
+        extra = phase_reach(hang)
         for dj, j in defenders:
             reach_j = self.players[j].reach
-            if dj > reach_j:
+            if dj > reach_j + extra:
                 break
-            q = 1 - dj / reach_j
             bs = self.skill(j, Skill.BALL_SKILLS) / 60
-            if in_reach:
-                p_int, p_def = 0.42 * q * bs, 0.42 * q * bs
+            if dj > reach_j:
+                # In phase but not on top of it: he gets a hand in now and
+                # then, and rarely comes down with it.
+                q = 1 - (dj - reach_j) / extra
+                p_int, p_def = PHASE_INT * q * bs, PHASE_PBU * q * bs
             else:
-                p_int, p_def = 0.8 * q * bs, 0.2 * q
+                # A ball that hangs is easier to get a hand on than to
+                # catch: more of the contests end as breakups.
+                q = 1 - dj / reach_j
+                pick = 1 - HANG_PICK_CUT * min(1.0, max(0.0, hang - 1.0))
+                if in_reach:
+                    p_int, p_def = 0.42 * q * bs * pick, 0.42 * q * bs
+                else:
+                    p_int, p_def = 0.8 * q * bs * pick, 0.2 * q
+                    p_def += 0.8 * q * bs * (1 - pick)
             roll = self.rng.random()
             if roll < p_int:
                 self.event(f"Intercepted by {self.slots[j]}")

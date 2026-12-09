@@ -27,6 +27,10 @@ from src.game.calls import Outcome, PlayResult
 from src.engine.plays import RunPlay
 
 ENGAGE = 1.15  # yards: a blocker this close to his man has him
+# A lineman picks up a defender who comes within CATCH_BLOCK yards of him,
+# unless his own man is within CATCH_OWN.
+CATCH_BLOCK = 0.6
+CATCH_OWN = 2.5
 LANE_EVERY = 0.12  # seconds between reads for the sharpest runner
 # How far each scheme's blockers step toward the play side when they pick a
 # man: zone steps play side, power and counter block down (inside).
@@ -62,10 +66,20 @@ class RunPlaySim(PassPlaySim):
         mirror: bool = False,
         motion: tuple[str, str] = ("", ""),
         qb_read: str | None = None,
+        recognition: float = 0.0,
     ):
         self.side = -1.0 if mirror else 1.0  # the play side
         super().__init__(
-            play, call, offense, defense, ball_on, rng, mirror, motion, qb_read
+            play,
+            call,
+            offense,
+            defense,
+            ball_on,
+            rng,
+            mirror,
+            motion,
+            qb_read,
+            recognition,
         )
         self.phase = "mesh"  # mesh -> (pitch) -> run -> dead
         self.outcome = Outcome.RUN
@@ -126,7 +140,7 @@ class RunPlaySim(PassPlaySim):
             slot = self.slots[i]
             x, y = self.pos[i]
             aw = self.skill(i, Skill.AWARENESS)
-            delay = self.players[i].reaction_delay
+            delay = self.reaction(i)
             if slot in front.linemen or slot in rushers:
                 self.attackers.add(i)
                 self.read_at[i] = delay
@@ -368,7 +382,7 @@ class RunPlaySim(PassPlaySim):
             return False
         if self.handed_at is None:
             return True
-        return self.t < self.handed_at + self.players[j].reaction_delay + 0.2
+        return self.t < self.handed_at + self.reaction(j) + 0.2
 
     def _rush_lane(self, j: int) -> np.ndarray:
         """Upfield in his pass-rush lane: ends wide, tackles through a gap."""
@@ -450,9 +464,7 @@ class RunPlaySim(PassPlaySim):
             if self.phase == "run":
                 # Play the gap until the ball declares itself, then chase.
                 c = self.carrier
-                wait = (
-                    0.5 + self.players[j].reaction_delay + self.keep_respect.get(j, 0.0)
-                )
+                wait = 0.5 + self.reaction(j) + self.keep_respect.get(j, 0.0)
                 late = self.t > self.handed_at + wait
                 if late or _dist(self.perceived(j, c), here) < 3.0:
                     return super()._decide_run_phase(j)
@@ -650,6 +662,39 @@ class RunPlaySim(PassPlaySim):
         else:
             self.event("QB keeps it")
 
+    def _catch_blocks(self) -> None:
+        """A lineman whose own man isn't near blocks a defender who runs
+        into him: the double-team partner the man slipped past, or a
+        stunting lineman crossing his face. Nobody walks past a blocker."""
+        line = {self.index[s] for s in OL if s in self.index}
+        for b in range(11):
+            if b not in line and b not in self.helpers:
+                continue
+            if self.body[b] != Body.RUNNING or b in self.engaged.values():
+                continue
+            if b in self.pullers:
+                continue
+            mine = self.assign.get(b)
+            if mine is not None and _dist(self.pos[mine], self.pos[b]) < CATCH_OWN:
+                continue
+            for j in self.attackers:
+                if j in self.engaged or self.body[j] != Body.RUNNING:
+                    continue
+                if _dist(self.pos[b], self.pos[j]) >= CATCH_BLOCK:
+                    continue
+                last = self.shed_by.get(j)
+                if last and last[0] == b and self.t - last[1] < 1.0:
+                    continue
+                self.helpers.pop(b, None)
+                for b2, j2 in list(self.assign.items()):
+                    if j2 == j and b2 != b:
+                        del self.assign[b2]
+                self.assign[b] = j
+                self.engaged[j] = b
+                self.meter[j] = self._run_slant_start(j)
+                self.body[j] = self.body[b] = Body.ENGAGED
+                break
+
     def _run_block_contests(self) -> None:
         for b, j in list(self.assign.items()):
             if j in self.engaged or b in self.engaged.values():
@@ -665,6 +710,7 @@ class RunPlaySim(PassPlaySim):
                 self.engaged[j] = b
                 self.meter[j] = self._run_slant_start(j)
                 self.body[j] = self.body[b] = Body.ENGAGED
+        self._catch_blocks()
         for j, b in list(self.engaged.items()):
             goal = self._goal(j)
             shed = (

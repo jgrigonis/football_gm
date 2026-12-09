@@ -46,6 +46,20 @@ from src.game.state import Phase
 from src.game.stub import StubResolver
 
 
+# A defense reads a play RECOGNITION_PER_SNAP seconds sooner for each time
+# it has seen it in the offense's last RECOGNITION_WINDOW snaps (a play of
+# the same kind, RECOGNITION_ALIKE as much), up to RECOGNITION_MAX.
+RECOGNITION_WINDOW = 10
+RECOGNITION_PER_SNAP = 0.04
+RECOGNITION_ALIKE = 0.3
+RECOGNITION_MAX = 0.3
+
+
+def _family(play) -> str:
+    """Run scheme or pass group: plays a defense reads alike."""
+    return getattr(play, "scheme", None) or getattr(play, "group", "")
+
+
 class PlayEngineResolver:
     def __init__(
         self,
@@ -63,6 +77,9 @@ class PlayEngineResolver:
         # Legs and health: who's tired, resting or hurt.
         self.fitness = Fitness(self.rosters, np.random.default_rng(seeds[2]))
         self.plays_run = 0
+        # Each offense's recent plays from scrimmage, (name, family), for
+        # the defense's recognition of a play it keeps seeing.
+        self.recent: tuple[list, list] = ([], [])
         # The last snap's setup (play, call, lineups, weather), for the
         # harvest that fits the fast engine.
         self.last: dict = {}
@@ -141,7 +158,10 @@ class PlayEngineResolver:
                 mirror=mirror,
                 motion=motion,
                 qb_read=getattr(game, "qb_read", None),
+                recognition=self._recognition(s.possession, play) if scrimmage else 0.0,
             )
+            if scrimmage:
+                self._seen(s.possession, play)
         sim.conditions = conditions
         self.last["sim"] = sim
         flags = scrimmage and not clock_play  # tries and clock plays: no flags yet
@@ -164,6 +184,20 @@ class PlayEngineResolver:
         if two_point:
             return _try_result(result, 100 - ball_on)
         return result
+
+    def _recognition(self, team: int, play) -> float:
+        """Seconds sooner the defense reads ``play``: it has seen the same
+        play, or one of the same kind, from this offense lately."""
+        recent = self.recent[team][-RECOGNITION_WINDOW:]
+        family = _family(play)
+        same = sum(name == play.name for name, _ in recent)
+        alike = sum(fam == family and name != play.name for name, fam in recent)
+        seen = same + RECOGNITION_ALIKE * alike
+        return min(RECOGNITION_MAX, RECOGNITION_PER_SNAP * seen)
+
+    def _seen(self, team: int, play) -> None:
+        self.recent[team].append((play.name, _family(play)))
+        del self.recent[team][:-RECOGNITION_WINDOW]
 
     def motion_seconds(self, offense: OffenseCall) -> float:
         """How long the call's set motion takes, with the set after it."""

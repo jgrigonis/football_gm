@@ -10,12 +10,19 @@ been beating and toward the game plan's blitz rate.
 import math
 
 from src.engine.defense import COVERAGES, DEFENSE_CALLS, DEFENSE_CALLS_BY_NAME
+from src.game.ai import film
 from src.game.calls import DefenseCall
 from src.game.state import GameState
 
 # Personnel (RBs then TEs) shifts the odds of a pass: three or more wide
 # receivers lean pass, two backs or two tight ends lean run.
 PERSONNEL_PASS_ODDS = {"10": 2.2, "11": 1.3, "12": 0.75, "21": 0.6, "22": 0.35}
+
+
+# How hard a coach leans on film study: a call that saves a point a snap
+# against what the opponent has shown becomes e ** (weight * adaptability)
+# times as likely. Offense and defense both use it.
+FILM_WEIGHT = 7.0
 
 
 def down_bucket(down: int, distance: int) -> str:
@@ -46,11 +53,16 @@ class DefensiveCalls:
         self.def_results: dict[str, list[bool]] = {}  # call -> offense succeeded
         self.tendencies: dict[str, list[bool]] = {}  # down bucket -> was a pass
         self._def_pending: str | None = None
+        # The opponent's plays by name, by personnel: film of what they run.
+        self.opp_plays: dict[str, dict[str, float]] = {}
 
     def _observe_offense(self, e) -> None:
         """An opponent snap: note what they called and how our call did."""
         bucket = down_bucket(e.down, e.distance)
         self.tendencies.setdefault(bucket, []).append(e.play_type == "pass")
+        if getattr(e, "play", ""):
+            seen = self.opp_plays.setdefault(e.personnel, {})
+            seen[e.play] = seen.get(e.play, 0.0) + 1
         if self._def_pending is not None:
             gained = _offense_success(e)
             self.def_results.setdefault(self._def_pending, []).append(gained)
@@ -148,7 +160,17 @@ class DefensiveCalls:
                     )
             w *= 0.7 ** self.def_calls[-6:].count(call.name)
             out[call.name] = w
+        film = self.film_edge(personnel, list(out))
+        for name, edge in film.items():
+            out[name] *= math.exp(FILM_WEIGHT * adapt * edge)
         return self._share_stunts(out, p_pass)
+
+    def film_edge(self, personnel: str, calls: list[str]) -> dict[str, float]:
+        """Points each call saves against the plays this offense keeps
+        running from this personnel, beyond what it saves against an even
+        mix of them (the matchup table). Nothing until they show a habit."""
+        seen = self.opp_plays.get(personnel)
+        return film.defense_edge(personnel, seen, calls) if seen else {}
 
     def _share_stunts(self, weights: dict[str, float], p_pass: float) -> dict:
         """Scale the line games so they make up the game plan's share of the
