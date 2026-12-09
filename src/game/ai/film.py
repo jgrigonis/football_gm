@@ -95,7 +95,8 @@ def play_against(play, calls: list, reps: int, seed: int = 100) -> list[float]:
             ball_on, down, distance = SITUATIONS[rep % len(SITUATIONS)]
             r = resolvers[(rep + ci) % ROSTERS]
             r.fitness = Fitness(r.rosters, np.random.default_rng([seed, k, ci, rep]))
-            r.recent = ([], [])  # a fresh look: no recognition from earlier reps
+            # A fresh look: no recognition from earlier reps on either side.
+            r.recent, r.recent_calls = ([], []), ([], [])
             game = _Snap(ball_on, down, distance)
             res = r.resolve(
                 game, OffenseCall(kind, play_name=play.name), DefenseCall(call.name)
@@ -225,6 +226,30 @@ def offense_edge(bucket: str, seen: dict, plays: list[str]) -> dict[str, float]:
     this kind of down, beyond what it gains against the usual mix."""
     prior = usage().get("calls", {}).get(bucket, {})
     return tendency_edge(load(), seen, prior, plays) if prior else {}
+
+
+@functools.cache
+def _calls_seen(bucket: str) -> tuple:
+    prior = usage().get("calls", {}).get(bucket)
+    return tuple(sorted(prior.items())) if prior else ()
+
+
+def play_values(bucket: str) -> dict[str, float]:
+    """What each play is worth on this kind of down against the calls AI
+    defenses usually make there (an even mix when that isn't known)."""
+    table = load()
+    if not table:
+        return {}
+    prior = dict(_calls_seen(bucket))
+    calls = list(next(iter(table.values())))
+    weights = (
+        {c: prior.get(c, 0.0) for c in calls} if prior else {c: 1.0 for c in calls}
+    )
+    total = sum(weights.values()) or 1.0
+    return {
+        p: sum(w * row.get(c, 0.0) for c, w in weights.items()) / total
+        for p, row in table.items()
+    }
 
 
 _blind = False  # set while measuring the usual mix: no film study then

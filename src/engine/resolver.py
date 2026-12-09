@@ -48,7 +48,8 @@ from src.game.stub import StubResolver
 
 # A defense reads a play RECOGNITION_PER_SNAP seconds sooner for each time
 # it has seen it in the offense's last RECOGNITION_WINDOW snaps (a play of
-# the same kind, RECOGNITION_ALIKE as much), up to RECOGNITION_MAX.
+# the same kind, RECOGNITION_ALIKE as much), up to RECOGNITION_MAX. A QB
+# gets to his reads sooner against a call the same way.
 RECOGNITION_WINDOW = 10
 RECOGNITION_PER_SNAP = 0.04
 RECOGNITION_ALIKE = 0.3
@@ -80,6 +81,9 @@ class PlayEngineResolver:
         # Each offense's recent plays from scrimmage, (name, family), for
         # the defense's recognition of a play it keeps seeing.
         self.recent: tuple[list, list] = ([], [])
+        # Each defense's recent calls, (name, coverage), for the offense's
+        # recognition of a look it keeps seeing.
+        self.recent_calls: tuple[list, list] = ([], [])
         # The last snap's setup (play, call, lineups, weather), for the
         # harvest that fits the fast engine.
         self.last: dict = {}
@@ -161,7 +165,10 @@ class PlayEngineResolver:
                 recognition=self._recognition(s.possession, play) if scrimmage else 0.0,
             )
             if scrimmage:
+                if isinstance(sim, PassPlaySim):
+                    sim.read_ahead = self._read_ahead(s.defense, call)
                 self._seen(s.possession, play)
+                self._seen_call(s.defense, call)
         sim.conditions = conditions
         self.last["sim"] = sim
         flags = scrimmage and not clock_play  # tries and clock plays: no flags yet
@@ -194,6 +201,20 @@ class PlayEngineResolver:
         alike = sum(fam == family and name != play.name for name, fam in recent)
         seen = same + RECOGNITION_ALIKE * alike
         return min(RECOGNITION_MAX, RECOGNITION_PER_SNAP * seen)
+
+    def _read_ahead(self, team: int, call) -> float:
+        """Seconds sooner the QB works his reads against ``call``: this
+        defense has shown it, or the same coverage, lately. The same rule
+        as the defense's recognition, from the other side."""
+        recent = self.recent_calls[team][-RECOGNITION_WINDOW:]
+        same = sum(name == call.name for name, _ in recent)
+        alike = sum(cov == call.coverage and name != call.name for name, cov in recent)
+        seen = same + RECOGNITION_ALIKE * alike
+        return min(RECOGNITION_MAX, RECOGNITION_PER_SNAP * seen)
+
+    def _seen_call(self, team: int, call) -> None:
+        self.recent_calls[team].append((call.name, call.coverage))
+        del self.recent_calls[team][:-RECOGNITION_WINDOW]
 
     def _seen(self, team: int, play) -> None:
         self.recent[team].append((play.name, _family(play)))

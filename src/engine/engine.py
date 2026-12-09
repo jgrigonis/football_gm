@@ -38,7 +38,12 @@ SIDELINE = 53.33 / 2
 RADIUS = 0.42  # body radius in yards
 MAX_PLAY_TIME = 14.0
 GRAVITY = 10.7  # yards / s^2
-TACKLE_REACH = 1.1
+TACKLE_REACH = 1.2
+# A tackle try by a defender held up by a downfield block, relative to a
+# free one: he sheds the block to make it.
+BLOCKED_TACKLE = 0.5
+# Seconds after a catch before the receiver's teammates turn into blockers.
+BLOCK_TURN = 0.4
 
 OFFENSE, DEFENSE = 0, 1
 _HELP_ZONE = Zone((9.0, 0.0), 5.0)  # a man defender with nobody to cover
@@ -82,6 +87,11 @@ PHASE_MAX = 1.6
 PHASE_PBU = 0.45
 PHASE_INT = 0.08
 HANG_PICK_CUT = 0.6
+# A receiver who gets to the ball first (by SHIELD_MARGIN yards or more)
+# shields it with his body: a defender behind him has this share of his
+# usual chance at it.
+SHIELD = 0.5
+SHIELD_MARGIN = 0.5
 # The QB's clock (seconds): this long after the concept's last downfield
 # read opens he stops working the progression and takes the best he has,
 # into a window as tight as CLOCK_BAR yards; CLOCK_GRACE later he throws it
@@ -91,6 +101,9 @@ CLOCK_MIN = 2.4
 CLOCK_MAX = 3.4
 CLOCK_GRACE = 1.4
 CLOCK_BAR = -1.0
+# Yards of window an average passer wants on the read he's on (a sharp one
+# waits for a cleaner window, see _throw_bar).
+THROW_BAR = -0.4
 # Yards of window he needs to get it off with a rusher on him.
 PRESSURE_BAR = -0.1
 # Yards of window the QB gives up per yard of depth past 5 (and at most):
@@ -100,6 +113,8 @@ DEPTH_ALLOWANCE_MAX = 3.0
 # Share of a long ball's extra contest (phase_reach) the QB sees coming.
 QB_PHASE_SHARE = 0.5
 SHORT_SCATTER = 0.23  # yards: a throw's scatter before distance adds to it
+# Extra scatter per yard of a throw past 15: the long ball sprays more.
+DEEP_SCATTER = 0.05
 # A deep zone defender whose deepest threat stops short comes down to
 # keep SQUEEZE_CUSHION yards on him, but no shallower than SQUEEZE_DEPTH
 # of his landmark's depth.
@@ -159,6 +174,9 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
     # The weather on this play; the resolver sets it before run().
     conditions: PlayConditions = CALM
     recognition: float = 0.0  # kicks and other sims built without one
+    # Seconds sooner the QB gets to his reads: the defense keeps showing
+    # him this look (the resolver sets it).
+    read_ahead: float = 0.0
 
     def __init__(
         self,
@@ -979,18 +997,20 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
         if self._screen_decision():
             return
         hurry = 0.55 if self.hot else 1.0
+        # A look he has seen lately: he knows where he's going sooner.
+        seen = self.t + self.read_ahead
         first = min((rt for _, rt in self.reads), default=0.7)
-        if self.t < min(0.7, first) * hurry:
+        if seen < min(0.7, first) * hurry:
             return
         pressure = self._pressure_time()
         self.under_pressure = pressure < 0.6 or self.hot
         reads = self.reads
-        available = [(slot, rt) for slot, rt in reads if self.t >= rt * hurry]
+        available = [(slot, rt) for slot, rt in reads if seen >= rt * hurry]
         if not available:
             return
         if self.read_idx < len(reads):
             slot, rt = reads[self.read_idx]
-            if self.t >= rt * hurry:
+            if seen >= rt * hurry:
                 if self.read_started is None:
                     self.read_started = self.t
                 r = self.index[slot]
@@ -1062,7 +1082,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
 
     def _throw_bar(self) -> float:
         # Higher Awareness waits for a cleaner window.
-        return 0.0 + (self.skill(self.qb, Skill.AWARENESS) - 50) * 0.01
+        return THROW_BAR + (self.skill(self.qb, Skill.AWARENESS) - 50) * 0.01
 
     def _release_time(self) -> float:
         return 0.12 + (100 - self.skill(self.qb, Skill.RELEASE)) * 0.003
@@ -1174,7 +1194,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
             else self.skill(qb, Skill.DEEP_ACCURACY)
         )
         sd = SHORT_SCATTER + dist * (0.03 + (70 - acc_skill) * 0.0006)
-        sd += max(0.0, dist - 15) * 0.02  # the long ball sprays more
+        sd += max(0.0, dist - 15) * DEEP_SCATTER  # the long ball sprays more
         if self.under_pressure:
             sd *= 1.0 + (100 - self.skill(qb, Skill.COMPOSURE)) * 0.01
         sd = math.hypot(sd, self.conditions.throw_scatter(dist))
@@ -1291,6 +1311,10 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
                 else:
                     p_int, p_def = 0.8 * q * bs * pick, 0.2 * q
                     p_def += 0.8 * q * bs * (1 - pick)
+            if in_reach and d_r + SHIELD_MARGIN < dj:
+                # The receiver got there first, his body between the
+                # defender and the ball: he plays through the man.
+                p_int, p_def = p_int * SHIELD, p_def * SHIELD
             roll = self.rng.random()
             if roll < p_int:
                 self.event(f"Intercepted by {self.slots[j]}")
@@ -1325,6 +1349,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
     def _start_run(self, c: int, intercepted: bool) -> None:
         self.carrier = c
         self.phase = "run"
+        self.run_started = self.t
         self.catch_x = float(self.pos[c][0])
         self.outcome = Outcome.INTERCEPTION if intercepted else Outcome.PASS_COMPLETE
         self.vel[c] *= 0.6
@@ -1371,8 +1396,11 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
 
     def _downfield_blocks(self) -> None:
         """A teammate of the carrier who runs into a defender blocks him for
-        a moment."""
+        a moment. It takes him a beat after the catch to turn into a
+        blocker; until then the men around him are still covering."""
         c = self.carrier
+        if self.t < getattr(self, "run_started", -9.0) + BLOCK_TURN:
+            return
         for i in self.teammates(c):
             if i == c or i in self.run_blocks or not self._may_block(i):
                 continue
@@ -1392,14 +1420,23 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
     def _tackles(self) -> None:
         c = self.carrier
         for j in self.opponents(c):
-            if self.body[j] != Body.RUNNING:
+            # A defender tied up by a downfield block can still get an arm
+            # on a carrier who runs right by him.
+            blocked = self.body[j] == Body.ENGAGED and j in self.run_blocks
+            if self.body[j] != Body.RUNNING and not blocked:
                 continue
             if self.t - self.last_tackle_try[j] < 0.7:
                 continue
             if self._closest_approach(j, c) > TACKLE_REACH:
                 continue
             self.last_tackle_try[j] = self.t
-            if self.rng.random() < self._tackle_probability(j, c):
+            p = self._tackle_probability(j, c) * (BLOCKED_TACKLE if blocked else 1.0)
+            if blocked:
+                other = self.run_blocks.pop(j)[0]
+                self.run_blocks.pop(other, None)
+                if self.body[other] == Body.ENGAGED:
+                    self.body[other] = Body.RUNNING
+            if self.rng.random() < p:
                 self.tackled_at = self.t
                 self.body[c] = Body.TACKLING
                 self.body[j] = Body.TACKLING

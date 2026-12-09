@@ -227,3 +227,22 @@ def test_tall_linemen_bat_down_more_passes(monkeypatch):
 
     monkeypatch.setattr(PassPlaySim, "BAT_CHANCE", 0.5)
     assert batted(81) > batted(72) > 0
+
+
+def test_a_qb_gets_to_his_reads_sooner_against_a_look_he_keeps_seeing():
+    from src.engine.defense import DEFENSE_CALLS_BY_NAME
+    from src.engine.resolver import RECOGNITION_MAX, PlayEngineResolver
+
+    r = PlayEngineResolver(1)
+    call = DEFENSE_CALLS_BY_NAME["Nickel Cover 0 overload"]
+    assert r._read_ahead(1, call) == 0.0
+    for _ in range(10):
+        r._seen_call(1, call)
+    assert r._read_ahead(1, call) == RECOGNITION_MAX
+    other = DEFENSE_CALLS_BY_NAME["Nickel Cover 3"]
+    assert (
+        0.0
+        < r._read_ahead(1, DEFENSE_CALLS_BY_NAME["Goal line Cover 0"])
+        < RECOGNITION_MAX
+    )
+    assert r._read_ahead(1, other) == 0.0
