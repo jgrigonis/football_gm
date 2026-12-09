@@ -670,6 +670,10 @@ class FieldGoalSim(KickPlaySim):
         )
         self.holder = self.i(OFFENSE, "P")
         self.kicker = self.i(OFFENSE, "K")
+        # The side the kicker lines up on: -1 to the left (a right-footed
+        # kicker, the unmirrored unit), +1 to the right (left-footed). The
+        # holder kneels on the other side of the spot.
+        self.kick_side = 1.0 if mirror else -1.0
         self.spot = np.array([-hold_depth, 0.0])
         self.plane = self.yards_to_goal + END_ZONE
         self.rush_spot = self.spot + np.array([1.4, 0.0])
@@ -707,12 +711,12 @@ class FieldGoalSim(KickPlaySim):
     def decide_kick(self, i: int) -> tuple[np.ndarray, float]:
         here = self.pos[i]
         if i == self.holder:
-            return self.spot + np.array([0.0, 0.3]), 0.3
+            return self.spot + np.array([0.0, -0.3 * self.kick_side]), 0.3
         if i == self.kicker:
             if self.phase == "snap":
                 # Three steps and plant, timed to the hold.
                 left = max(self.kick_t - self.t, 0.0)
-                plant = self.spot + np.array([-0.6, -0.5])
+                plant = self.spot + np.array([-0.6, 0.5 * self.kick_side])
                 if left > 0.75:
                     return here, 0.0
                 return plant, 0.55
