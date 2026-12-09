@@ -47,8 +47,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: engine
-            paths: tests/engine
+          # The engine tests are most of the time, in three parts.
+          - part: engine, passing
+            paths: tests/engine/test_engine.py tests/engine/test_calibrate.py
+          - part: engine, runs and kicks
+            paths: tests/engine/test_rungame.py tests/engine/test_kicking.py tests/engine/test_kickoff.py
+          - part: engine, the rest
+            paths: >-
+              tests/engine
+              --ignore=tests/engine/test_engine.py
+              --ignore=tests/engine/test_calibrate.py
+              --ignore=tests/engine/test_rungame.py
+              --ignore=tests/engine/test_kicking.py
+              --ignore=tests/engine/test_kickoff.py
           - part: game
             paths: tests/game
           - part: api and db
