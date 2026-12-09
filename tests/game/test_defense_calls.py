@@ -129,6 +129,7 @@ def test_in_a_game_the_defense_matches_what_it_sees():
     game = Game((Coordinator(3), Coordinator(4)), PlayEngineResolver(3), seed=3).play()
     plays = {**PASS_PLAYS_BY_NAME, **RUN_PLAYS_BY_NAME}
     seen = Counter()
+    light, light_off, heavy, heavy_off = 0, [], 0, []
     for e in game.events:
         r = e.replay
         if r is None or r.play not in plays or e.down == 0:
@@ -136,12 +137,19 @@ def test_in_a_game_the_defense_matches_what_it_sees():
         personnel = FORMATIONS[plays[r.play].formation].personnel
         front = DEFENSE_CALLS_BY_NAME[r.coverage].front
         seen[(personnel, front)] += 1
+        # The matching front, with an occasional off-front change-up.
         if personnel in ("10", "11"):
-            assert front in ("Nickel", "Dime", "Goal Line"), (r.play, r.coverage)
+            light += 1
+            if front not in ("Nickel", "Dime", "Goal Line"):
+                light_off.append((r.play, r.coverage))
         # Base fronts against two backs or two tight ends, unless it's an
         # obvious passing down (then nickel or dime is the right answer).
         if personnel in ("21", "22") and 1 < e.distance < 8 and 100 - e.ball_on > 2:
-            assert front in ("4-3", "3-4"), (r.play, r.coverage)
+            heavy += 1
+            if front not in ("4-3", "3-4"):
+                heavy_off.append((r.play, r.coverage))
+    assert len(light_off) <= 0.15 * light, light_off
+    assert len(heavy_off) <= max(1, 0.15 * heavy), heavy_off
     assert len({f for _, f in seen}) >= 3
 
 

@@ -123,7 +123,7 @@ SQUEEZE_CUSHION = 3.0
 SQUEEZE_DEPTH = 0.55
 # A man defender carries this share of his read of the receiver's velocity
 # on top of running to his spot: he mirrors the man, not a point.
-MIRROR = 0.3
+MIRROR = 0.25
 # Seconds ahead a deep defender projects a vertical release, and of a
 # receiver's vertical speed he keeps as cushion over him (past 3.5 yards).
 DEEP_READ_AHEAD = 1.0

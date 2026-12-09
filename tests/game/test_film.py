@@ -106,6 +106,21 @@ def test_the_offense_counters_a_call_the_defense_keeps_making():
     assert after[best] / sum(after.values()) > 1.5 * base[best] / sum(base.values())
 
 
+def test_the_offense_passes_more_against_a_call_built_to_stop_the_run():
+    game = _FakeGame(_state(possession=0))
+    c = Coordinator(1, personality=Personality(adaptability=90))
+    base = c.pass_rate(game, 0)
+    game.events = [_snap(0, call="Nickel Cover 0 overload") for _ in range(10)]
+    c.observe(game, 0)
+    # Cover 0 stops runs cold on film and gives up big plays to the right
+    # passes, so a defense that keeps calling it sees more passes.
+    assert c.pass_rate(game, 0) > base + 0.05
+    stubborn = Coordinator(1, personality=Personality(adaptability=0))
+    before = stubborn.pass_rate(_FakeGame(_state(possession=0)), 0)
+    stubborn.observe(game, 0)
+    assert stubborn.pass_rate(game, 0) == before
+
+
 def test_a_coach_who_doesnt_adapt_ignores_the_film():
     game = _FakeGame(_state(), "11")
     c = Coordinator(1, personality=Personality(adaptability=0))

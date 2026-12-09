@@ -56,13 +56,20 @@ NO_SUB = 0.25  # weight on a personnel change while hurrying (it costs time)
 DEEP = {"Four Verticals", "Deep Shot", "PA Power", "Fade", "Dagger"}
 SELF_SCOUT_WINDOW = 8  # recent calls the coach remembers
 # How far a defense's habits move the run/pass split: the pass share moves
-# by this times (best pass edge - best run edge) on film, at 100
+# by this times (the edge of the best FILM_PASS_TOP of the passes, less
+# that of the runs) on film, at 100
 # adaptability, capped at FILM_PASS_CAP either way.
 FILM_PASS_LEAN = 1.0
 FILM_PASS_CAP = 0.3
+FILM_PASS_TOP = 0.3
 # How hard the offense leans toward plays that beat the calls this defense
 # keeps making (the defense's own weight is FILM_WEIGHT).
 OFFENSE_FILM_WEIGHT = 10.0
+# ...but no single play more than e ** FILM_CAP times as likely: the film
+# values a play against a defense that hasn't seen it, and one he keeps
+# calling gets read (see the resolver's recognition), so he spreads his
+# calls over the plays that beat it.
+FILM_CAP = 1.5
 # How hard a coach leans toward plays worth more on film: a play worth a
 # point a snap more than his usual call here is e ** (weight * Play
 # calling / 100) times as likely.
@@ -261,14 +268,18 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
 
     def _film_pass_lean(self, s: GameState) -> float:
         """A defense that keeps making calls a run (or a pass) answers is
-        attacked the other way: compare the best few of each on film."""
+        attacked the other way, as far as the film says."""
         edge = self.film(s, [p.name for p in (*self.runs, *self.passes)])
         if not edge:
             return 0.0
 
         def best(pool: list) -> float:
+            # The top share of each pool (its best plays are what he'd
+            # call), the same share of both so the bigger pool's luckier
+            # best few don't tilt it.
             vals = sorted((edge[p.name] for p in pool if p.name in edge), reverse=True)
-            return sum(vals[:3]) / len(vals[:3]) if vals else 0.0
+            top = vals[: max(1, round(FILM_PASS_TOP * len(vals)))]
+            return sum(top) / len(top) if top else 0.0
 
         adapt = self.personality.adaptability / 100.0
         lean = FILM_PASS_LEAN * adapt * (best(self.passes) - best(self.runs))
@@ -326,7 +337,7 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
             out[p.name] = w
         adapt = self.personality.adaptability / 100.0
         for name, edge in self.film(game.state, list(out)).items():
-            out[name] *= math.exp(OFFENSE_FILM_WEIGHT * adapt * edge)
+            out[name] *= math.exp(min(FILM_CAP, OFFENSE_FILM_WEIGHT * adapt * edge))
         self._lean_on_strengths(game.state, out)
         if self._keep:
             # A substitution gives the defense time to match.
