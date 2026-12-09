@@ -13,9 +13,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.15"
+          enable-cache: true
+
+      # --locked fails the job if uv.lock is out of date with pyproject.toml.
+      - name: Install
+        run: uv sync --locked --extra dev
+
+      - name: Lint
+        run: uv run --locked ruff check src tests
+
+      - name: Format check
+        run: uv run --locked ruff format --check .
+
+  # The suite in parallel parts. The simulation tests (full games, the
+  # calibration check, engine snaps) take most of the time, so the engine
+  # and game tests get parts of their own. --durations lists the slowest,
+  # for when a part needs splitting again.
   test:
+    name: test (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: engine
+            paths: tests/engine
+          - part: game
+            paths: tests/game
+          - part: api and db
+            paths: tests/api tests/db
 
     services:
       postgres:
@@ -43,21 +80,13 @@ jobs:
           python-version: "3.15"
           enable-cache: true
 
-      # --locked fails the job if uv.lock is out of date with pyproject.toml.
       - name: Install
         run: uv sync --locked --extra dev
 
-      - name: Lint
-        run: uv run --locked ruff check src tests
-
-      - name: Format check
-        run: uv run --locked ruff format --check .
-
       - name: Test
-        run: uv run --locked pytest -q -m "not balance"
+        run: uv run --locked pytest -q -m "not balance" --durations=15 ${{ matrix.paths }}
 
   # No play or defensive call may dominate (tests/engine/test_balance.py).
-  # Its own job, so it runs alongside the rest instead of adding to it.
   balance:
     runs-on: ubuntu-latest
     timeout-minutes: 15
