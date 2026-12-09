@@ -36,6 +36,7 @@ required-version = ">=0.11"
 markers = [
     "slow: marks tests as slow (run with -m slow)",
     "db: needs a Postgres test database (DATABASE_TEST_URL)",
+    "balance: the play-vs-defense balance gate (its own CI job)",
 ]
 
 [tool.ruff.lint]

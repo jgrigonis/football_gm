@@ -29,7 +29,7 @@ from src.engine.plays import RunPlay
 ENGAGE = 1.15  # yards: a blocker this close to his man has him
 # A lineman picks up a defender who comes within CATCH_BLOCK yards of him,
 # unless his own man is within CATCH_OWN.
-CATCH_BLOCK = 0.9
+CATCH_BLOCK = 0.6
 CATCH_OWN = 2.5
 LANE_EVERY = 0.12  # seconds between reads for the sharpest runner
 # How far each scheme's blockers step toward the play side when they pick a
