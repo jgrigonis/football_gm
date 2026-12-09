@@ -44,9 +44,7 @@ class Concepts:
                 box_safety = slot in ("SS", "FS") and self.pos[i][0] < 9.0
                 if slot in front.linebackers or box_safety:
                     aw = self.skill(i, Skill.AWARENESS)
-                    self.bite_until[i] = (
-                        0.35 + self.players[i].reaction_delay + (100 - aw) * 0.006
-                    )
+                    self.bite_until[i] = 0.35 + self.reaction(i) + (100 - aw) * 0.006
         # Screens.
         self.screen = self.index.get(play.screen) if play.screen else None
         self.escorts: dict[int, np.ndarray] = {}  # lineman -> spot to lead at

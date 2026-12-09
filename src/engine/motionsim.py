@@ -304,7 +304,7 @@ class PreSnapMotion:
         for j in candidates:
             aw = self.skill(j, Skill.AWARENESS)
             if self.rng.random() < float(np.clip(0.35 - (aw - 50) * 0.006, 0.05, 0.6)):
-                self.false_step[j] = self.players[j].reaction_delay + 0.25
+                self.false_step[j] = self.reaction(j) + 0.25
 
     def _false_step_spot(self, j: int):
         until = getattr(self, "false_step", {}).get(j)
