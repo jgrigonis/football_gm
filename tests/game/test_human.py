@@ -330,6 +330,8 @@ def test_motion_a_play_cant_use_is_dropped():
     def answer(prompt, game):
         if prompt.kind == "offense" and any(o["id"] == "Mesh" for o in prompt.options):
             return Answer("Mesh", "normal", "Bogus", "Jet H")  # Mesh's H drags
+        if prompt.kind == "audible":
+            return Answer(prompt.info["called"])  # stay with it at the line
         return None
 
     _, _, resolver = play(answer, seed=4)

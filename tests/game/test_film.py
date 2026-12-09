@@ -58,7 +58,13 @@ def test_the_usual_mix_shows_no_edge_and_a_habit_does():
         film.load(), {"Nickel Cover 0 overload": 12}, prior, plays
     )
     table = film.load()
-    beater = max(plays, key=lambda p: table[p]["Nickel Cover 0 overload"])
+    total = sum(prior.values())
+
+    def gain(p):  # against Cover 0, beyond against the usual mix
+        usual = sum(w * table[p].get(c, 0.0) for c, w in prior.items()) / total
+        return table[p]["Nickel Cover 0 overload"] - usual
+
+    beater = max(plays, key=gain)
     assert spam[beater] == max(spam.values()) > 0.3
 
 
@@ -107,3 +113,15 @@ def test_a_coach_who_doesnt_adapt_ignores_the_film():
     game.events = [_snap(1, play="Fade") for _ in range(10)]
     c.observe(game, 0)
     assert c.defense_weights(game, 0, "11") == base
+
+
+def test_the_coordinator_leans_on_plays_that_work():
+    game = _FakeGame(_state(possession=0))
+    values = film.play_values("1st")
+    sharp = Coordinator(1, personality=Personality(play_calling=90))
+    dull = Coordinator(1, personality=Personality(play_calling=10))
+    a = sharp.weights(game, 0, PlayType.PASS)
+    b = dull.weights(game, 0, PlayType.PASS)
+    best = max(a, key=lambda n: values[n])
+    worst = min(a, key=lambda n: values[n])
+    assert a[best] / a[worst] > b[best] / b[worst]

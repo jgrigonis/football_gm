@@ -253,14 +253,13 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
 
     def _lean_on_strengths(self, s: GameState, weights: dict[str, float]) -> None:
         """A coordinator knows which of his plays work: lean toward the ones
-        worth more than the rest of what he'd call here (the film table),
+        worth more than the others he could call here (the film table),
         as far as his Play calling allows."""
         values = film.play_values(down_bucket(s.down, s.distance))
         known = {n: values[n] for n in weights if n in values}
-        total = sum(weights[n] for n in known)
-        if not known or total <= 0:
+        if not known:
             return
-        mean = sum(weights[n] * v for n, v in known.items()) / total
+        mean = sum(known.values()) / len(known)
         lean = QUALITY_WEIGHT * self.personality.play_calling / 100
         for n, v in known.items():
             weights[n] *= math.exp(lean * (v - mean))
