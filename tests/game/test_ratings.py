@@ -111,3 +111,17 @@ def test_a_season_schedule_plays_everyone_once_a_week():
         {"ppg": np.array([15.0, 30.0]), "rating": np.array([75.0, 110.0])}
     )
     assert stats["Best offense"] == 30 and stats["Worst passer rating"] == 75
+
+
+def test_a_few_kickers_are_left_footed():
+    kickers = [
+        p
+        for seed in range(40)
+        for team in range(2)
+        for p in generated_roster(team, seed=seed).players
+        if p.position == "K"
+    ]
+    lefties = sum(p.left_footed for p in kickers)
+    assert 0 < lefties < len(kickers) * 0.2
+    others = [p for p in generated_roster(0, seed=1).players if p.position != "K"]
+    assert not any(p.left_footed for p in others)

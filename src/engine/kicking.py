@@ -652,7 +652,7 @@ class FieldGoalSim(KickPlaySim):
         receiving: Lineup,
         ball_on: int,
         rng: np.random.Generator,
-        mirror: bool = False,
+        mirror: bool | None = None,
         hold_depth: int = 7,
         extra_point: bool = False,
         fake: bool = False,
@@ -662,6 +662,11 @@ class FieldGoalSim(KickPlaySim):
         self.fake = fake
         if extra_point:
             self.PLAY_NAME = "Extra Point"
+        if mirror is None:
+            # The unit lines up for its kicker's foot: mirrored puts him to
+            # the right of the spot, where a left-footer comes from.
+            k = kicking.players.get("K")
+            mirror = bool(k and k.left_footed)
         unit = dict(FIELD_GOAL_UNIT)
         unit["P"] = (-hold_depth, unit["P"][1])
         unit["K"] = (-hold_depth - 2.6, unit["K"][1])
@@ -670,9 +675,9 @@ class FieldGoalSim(KickPlaySim):
         )
         self.holder = self.i(OFFENSE, "P")
         self.kicker = self.i(OFFENSE, "K")
-        # The side the kicker lines up on: -1 to the left (a right-footed
-        # kicker, the unmirrored unit), +1 to the right (left-footed). The
-        # holder kneels on the other side of the spot.
+        # The side the kicker lines up on: -1 to the left (right-footed, the
+        # unmirrored unit), +1 to the right (left-footed). The holder kneels
+        # on the other side of the spot.
         self.kick_side = 1.0 if mirror else -1.0
         self.spot = np.array([-hold_depth, 0.0])
         self.plane = self.yards_to_goal + END_ZONE
