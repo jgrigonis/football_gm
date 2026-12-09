@@ -71,3 +71,23 @@ def test_the_film_table_is_current(panel):
     assert raw["plays"] == [p.name for p in film.table_plays()]
     assert np.corrcoef(saved, fresh)[0, 1] > STALE_CORRELATION
     assert abs(saved.mean() - fresh.mean()) < STALE_DRIFT
+
+
+COUNTER_SLACK = 0.1  # EPA
+
+
+def test_every_play_has_a_counter():
+    """Some defensive call holds every play to no better than the
+    playbook's average, so a play that works against everything (and a
+    rotation of such plays) has an answer the AI's film study can find.
+    From the film table: its cells are 24 snaps each, smoothed, so a best
+    answer within COUNTER_SLACK of the average counts (a cell's noise is
+    about that size)."""
+    table = film.load()
+    mean = np.mean([v for row in table.values() for v in row.values()])
+    unanswered = {
+        play: round(min(row.values()) - mean, 2)
+        for play, row in table.items()
+        if min(row.values()) > mean + COUNTER_SLACK
+    }
+    assert not unanswered

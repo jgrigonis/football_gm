@@ -38,7 +38,7 @@ SIDELINE = 53.33 / 2
 RADIUS = 0.42  # body radius in yards
 MAX_PLAY_TIME = 14.0
 GRAVITY = 10.7  # yards / s^2
-TACKLE_REACH = 1.2
+TACKLE_REACH = 1.15
 # A tackle try by a defender held up by a downfield block, relative to a
 # free one: he sheds the block to make it.
 BLOCKED_TACKLE = 0.5
@@ -114,13 +114,16 @@ DEPTH_ALLOWANCE_MAX = 3.0
 QB_PHASE_SHARE = 0.5
 SHORT_SCATTER = 0.23  # yards: a throw's scatter before distance adds to it
 # Extra scatter per yard of a throw past 15: the long ball sprays more.
-DEEP_SCATTER = 0.05
+DEEP_SCATTER = 0.035
 # A deep zone defender whose deepest threat stops short comes down to
 # keep SQUEEZE_CUSHION yards on him, but no shallower than SQUEEZE_DEPTH
 # of his landmark's depth.
 SHORT_STOP_SPEED = 1.5
 SQUEEZE_CUSHION = 3.0
 SQUEEZE_DEPTH = 0.55
+# A man defender carries this share of his read of the receiver's velocity
+# on top of running to his spot: he mirrors the man, not a point.
+MIRROR = 0.25
 # Seconds ahead a deep defender projects a vertical release, and of a
 # receiver's vertical speed he keeps as cushion over him (past 3.5 yards).
 DEEP_READ_AHEAD = 1.0
@@ -446,6 +449,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
                 self.body[i] = Body.RUNNING
         targets = np.zeros((self.n, 2))
         effort = np.ones(self.n)
+        self.carry = {}
         for i in range(self.n):
             targets[i], effort[i] = self.decide(i)
         self.move(targets, effort)
@@ -643,6 +647,9 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
         x = max(lead[0] + cushion, self.pos[i][0] - 0.3)
         if rv[0] < 2.0 and self.t > 1.0:
             x = lead[0] + cushion
+        # He mirrors the man's feet rather than running to a spot: his read
+        # of the receiver's velocity carries him, and the spot corrects it.
+        self.carry[i] = rv * MIRROR
         return np.array([x, lead[1] + inside * 0.9]), 1.0
 
     def _decide_zone(self, i: int) -> tuple[np.ndarray, float]:
@@ -819,6 +826,12 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
                 # pulling up stops on his spot instead of a stride past it.
                 speed = min(vmax, math.sqrt(1.4 * self.accel[i] * d))
                 want = to / d * speed
+            m = self.__dict__.get("carry", {}).get(i)
+            if m is not None:
+                want = want + m
+                w = math.hypot(want[0], want[1])
+                if w > vmax:
+                    want *= vmax / w
             dv = want - self.vel[i]
             agility = 0.7 + 0.006 * self.skill(i, Skill.AGILITY)
             limit = self.accel[i] * agility * DT * self.conditions.footing

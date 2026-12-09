@@ -51,9 +51,9 @@ from src.game.stub import StubResolver
 # the same kind, RECOGNITION_ALIKE as much), up to RECOGNITION_MAX. A QB
 # gets to his reads sooner against a call the same way.
 RECOGNITION_WINDOW = 10
-RECOGNITION_PER_SNAP = 0.04
-RECOGNITION_ALIKE = 0.3
-RECOGNITION_MAX = 0.3
+RECOGNITION_PER_SNAP = 0.06
+RECOGNITION_ALIKE = 0.4
+RECOGNITION_MAX = 0.35
 
 
 def _family(play) -> str:
