@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 
 from src.engine.kicking import (
@@ -9,7 +11,13 @@ from src.engine.kicking import (
     FG_DRAG,
     PUNT_DRAG,
 )
-from src.engine.players import DEFENSE_SLOTS, OFFENSE_SLOTS, Skill, identical_lineup
+from src.engine.players import (
+    DEFENSE_SLOTS,
+    OFFENSE_SLOTS,
+    Lineup,
+    Skill,
+    identical_lineup,
+)
 from src.engine.resolver import PlayEngineResolver
 from src.game.calls import Outcome
 from src.game.events import EventKind
@@ -248,3 +256,35 @@ def test_the_punter_has_the_ball_in_his_hands_until_he_kicks():
         if 0.8 <= f.t < kick:
             x = f.positions[2 * p]
             assert 0.3 < f.ball[0] - x < 0.7  # just in front of him
+
+
+def test_kicker_approaches_from_his_side_of_the_holder():
+    """Right-footed (unmirrored) the kicker comes from the left and the holder
+    kneels on the right; mirrored (left-footed) it's the other way round. The
+    kicker never crosses to the holder's side of the spot."""
+    for mirror in (False, True):
+        side = 1.0 if mirror else -1.0
+        for seed in range(10):
+            sim = FieldGoalSim(
+                OFFENSE, DEFENSE, 85, np.random.default_rng(seed), mirror=mirror
+            )
+            _, replay = sim.run()
+            k, h = sim.kicker, sim.holder
+            for f in replay.frames:
+                if f.t > sim.kick_t:
+                    break
+                assert f.positions[2 * k + 1] * side > 0.1
+                if f.t > 0.5:
+                    assert f.positions[2 * h + 1] * side < 0
+
+
+def test_unit_lines_up_for_the_kickers_foot():
+    """Left unset, the field goal unit follows the kicker: a right-footer
+    comes from the left of the spot, a left-footer from the right."""
+    lefty = dict(OFFENSE.players)
+    lefty["K"] = replace(lefty["K"], left_footed=True)
+    for lineup, side in ((OFFENSE, -1.0), (Lineup(lefty), 1.0)):
+        for seed in range(3):
+            sim = FieldGoalSim(lineup, DEFENSE, 85, np.random.default_rng(seed))
+            assert sim.kick_side == side
+            assert sim.pos[sim.kicker][1] * side > 1.0

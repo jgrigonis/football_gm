@@ -272,6 +272,10 @@ function buildTrack(R, meta) {
   // punt, the place kicker's on a field goal or extra point.
   const puntT = R.play === 'Punt' ? evT(/^Punt away/) : null;
   const kicker = puntT !== null ? qb : holds ? byslot('K') : -1, footT = puntT ?? (holds ? evT(/^Kick is up/) : null);
+  // A kicker lined up to the right of the spot is left-footed: he plants on
+  // his right foot, swings the left, and the holder kneels on the left side
+  // with his right hand on the ball. (Engine y is to the offense's right.)
+  const lefty = holds && kicker >= 0 && F[0].p[2 * kicker + 1] > 0;
   // Where the holder puts the ball down: he faces the snapper with it at his hand.
   let spot = null;
   if (holds) { const f = F.find(f => f.t >= kickedT - 0.05) || F[F.length - 1]; spot = [-f.ball[1], LOS + f.ball[0]]; }
@@ -426,7 +430,7 @@ function buildTrack(R, meta) {
     if (last.m === 'free') { const y = Math.max(0.12, last.y - 5.35 * tk * tk); push({ m: 'free', x: last.x, y, z: last.z }); }
     else push(last);
   }
-  return { ticks, dt, dur: (ticks.length - 1) * dt, pre: PRE_T, whistle: whistle * dt, throwT: throwT === null ? null : throwT + PRE_T, events: R.events.map(e => ({ t: K.length > 1 && /^Motion:/.test(e.text) ? PRE * dt : e.t + PRE_T, text: e.text })), holder: holds ? qb : -1, spot };
+  return { ticks, dt, dur: (ticks.length - 1) * dt, pre: PRE_T, whistle: whistle * dt, throwT: throwT === null ? null : throwT + PRE_T, events: R.events.map(e => ({ t: K.length > 1 && /^Motion:/.test(e.text) ? PRE * dt : e.t + PRE_T, text: e.text })), holder: holds ? qb : -1, spot, lefty, kicker };
 }
 
 /* ================= SCENE ================= */
@@ -636,7 +640,7 @@ const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(0.11, 16, 12), toon(0x6
 ballMesh.scale.set(1, 1, 1.75); ballMesh.castShadow = true; scene.add(ballMesh);
 const lace = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.012, 0.09), toon(0xffffff)); lace.position.y = 0.108; ballMesh.add(lace);
 
-function pose(f, p, x, z, face, s, st, dist, sp) {
+function pose(f, p, x, z, face, s, st, dist, sp, flip = false) {
   const S = STATES[s], ph = dist * 2.3, amp = Math.min(0.85, sp * 0.11), sw = Math.sin(ph) * amp;
   let hipY = 0.95 - Math.abs(Math.sin(ph)) * 0.05 * Math.min(1, sp / 6), lean = Math.min(0.42, sp * 0.05), tilt = 0;
   let lL = sw, lR = -sw, aL = -sw * 0.9, aR = sw * 0.9, aLz = 0, aRz = 0, headX = 0;
@@ -655,7 +659,8 @@ function pose(f, p, x, z, face, s, st, dist, sp) {
   else if (S === 'carry') { aR = -0.4; aRz = 0.06; eR = -2.1; }
   else if (S === 'kneel') { hipY = 0.6; lean = 0.55; lL = -1.4; kL = 1.5; lR = 0.2; kR = 1.7; aL = -0.75; aLz = 0.35; eL = -0.15; aR = -0.9; aRz = -0.1; eR = -1.0; headX = -0.15; }
   else if (S === 'kick') {
-    // Plant on the left foot, the right leg swings through and follows up.
+    // Plant on the left foot, the right leg swings through and follows up
+    // (mirrored for a left-footed kicker).
     const u = Math.min(1, st / 0.6), sw = u < 0.25 ? lerp(0.2, 0.7, u / 0.25) : lerp(0.7, -1.9, ease(Math.min(1, (u - 0.25) / 0.45)));
     lean = u < 0.25 ? 0.15 : -0.15; lL = -0.1; kL = 0.25; lR = sw; kR = u < 0.25 ? 1.2 : lerp(1.2, 0.05, Math.min(1, (u - 0.25) / 0.3));
     aL = -1.0; aLz = 0.7; eL = -0.3; aR = 0.5; aRz = -0.6; eR = -0.3;
@@ -668,6 +673,8 @@ function pose(f, p, x, z, face, s, st, dist, sp) {
     tilt = u * 1.45; lean = lerp(0.6, 0.1, u); aL = aR = lerp(-1.4, -2.9, u); lL = lerp(-0.4, 0.15, u); lR = lerp(0.3, 0.05, u); kL = lerp(0.5, 0.3, u); kR = lerp(0.9, 0.5, u); eL = eR = -0.3; headX = -u * 0.9;
   } else if (S === 'stand') { lean = 0.06; aL = 0.05; aR = 0.05; aLz = 0.12; aRz = -0.12; eL = eR = -0.35; lL = -0.05; lR = 0.03; kL = 0.1; kR = 0.06; }
   if (S === 'cover' || S === 'drop') { lean = Math.min(0.35, lean + 0.1); kL += 0.25; kR += 0.25; }
+  // Mirror the pose left for right: a left-footed kicker and his holder.
+  if (flip) { [lL, lR] = [lR, lL]; [kL, kR] = [kR, kL]; [aL, aR] = [aR, aL]; [aLz, aRz] = [-aRz, -aLz]; [eL, eR] = [eR, eL]; }
   f.root.position.set(x, 0, z); f.root.rotation.y = face;
   f.tilt.rotation.x = tilt; f.tilt.position.y = tilt * 0.12;
   const t0 = lL - lean * 0.35, t1 = lR - lean * 0.35, ext = (a, k) => 0.48 * Math.cos(a) + 0.5 * Math.cos(a + k) + 0.035;
@@ -686,15 +693,16 @@ function draw(tm) {
   if (!cur.track) { ballMesh.position.set(0, 0.12, cur.meta.ball_on); ballMesh.rotation.set(0, 0, 0); return ballMesh.position; }
   const T = cur.track, fi = Math.min(T.ticks.length - 1.0001, Math.max(0, tm / T.dt)), i0 = Math.floor(fi), u = fi - i0, A = T.ticks[i0], B = T.ticks[i0 + 1];
   const P = cur.R.players;
-  for (let i = 0; i < P.length; i++) { const a = A.p[i], b = B.p[i]; pose(figs[i], P[i], lerp(a[0], b[0], u), lerp(a[1], b[1], u), lerpA(a[2], b[2], u), a[3], lerp(a[4], b[4], u), lerp(a[5], b[5], u), lerp(a[6], b[6], u)); }
+  for (let i = 0; i < P.length; i++) { const a = A.p[i], b = B.p[i]; pose(figs[i], P[i], lerp(a[0], b[0], u), lerp(a[1], b[1], u), lerpA(a[2], b[2], u), a[3], lerp(a[4], b[4], u), lerp(a[5], b[5], u), lerp(a[6], b[6], u), T.lefty && (i === T.holder || i === T.kicker)); }
   const ba = A.ball, bb = B.ball;
   if (T.holder >= 0) {
-    // The holder kneels with his left hand on the spot, and stays that far
+    // The holder kneels with his left hand on the spot (his right for a
+    // left-footed kicker), and stays that far
     // over once he gets up.
     const f = figs[T.holder];
     if (STATES[A.p[T.holder][3]] === 'kneel') {
       f.root.updateWorldMatrix(true, true);
-      const hand = f.elbows[0].localToWorld(new THREE.Vector3(0, -0.3, 0.03));
+      const hand = f.elbows[T.lefty ? 1 : 0].localToWorld(new THREE.Vector3(0, -0.3, 0.03));
       f.holdOff = [T.spot[0] - hand.x, T.spot[1] - hand.z];
     }
     if (f.holdOff) { f.root.position.x += f.holdOff[0]; f.root.position.z += f.holdOff[1]; }

@@ -125,9 +125,11 @@ def generated_roster(
     standard deviations of talent) lifts or sinks the whole club. Each
     position list is ordered by position rating, and the returners,
     gunners and holder are picked from the backups who fit them best."""
-    from src.game.ratings import generate_player, position_rating
+    from src.game.ratings import LEFT_FOOTED, generate_player, position_rating
 
     rng = np.random.default_rng([seed, team, 7])
+    # Footedness has its own stream so it leaves every rating as it was.
+    feet = np.random.default_rng([seed, team, 11])
     roster = stand_in_roster(team, abbrev, seed)
     roles = roster.chart.roles
     players = []
@@ -141,6 +143,7 @@ def generated_roster(
             old = roster.by_id(pid)
             p = generate_player(role, rng, z, old.number)
             p.name, p.id = old.name, pid
+            p.left_footed = bool(feet.random() < LEFT_FOOTED.get(role, 0.0))
             players.append(p)
     roster = Roster(abbrev, players)
     chart = {

@@ -362,7 +362,7 @@ class PlayEngineResolver:
                 self._unit(r, "field_goal_block"),
                 s.ball_on,
                 self.rng,
-                mirror,
+                None,  # lines up for the kicker's foot
                 hold_depth=game.rules.fg_snap_depth,
                 fake=name == FAKE_FIELD_GOAL,
             )
@@ -372,7 +372,7 @@ class PlayEngineResolver:
                 self._unit(r, "field_goal_block"),
                 game.try_spot(kind),
                 self.rng,
-                mirror,
+                None,  # lines up for the kicker's foot
                 hold_depth=game.rules.fg_snap_depth,
                 extra_point=True,
             )

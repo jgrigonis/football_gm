@@ -211,6 +211,8 @@ BODY = MappingProxyType(
 )
 # The engine's body groups (both kinds of defensive linemen are "DL").
 ENGINE_POSITION = {"DE": "DL", "DT": "DL"}
+# Share of place kickers who kick left-footed: a few in a league.
+LEFT_FOOTED = MappingProxyType({"K": 0.07})
 
 
 def load(role: str, skill: Skill) -> float:

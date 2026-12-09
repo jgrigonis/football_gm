@@ -73,6 +73,9 @@ class Player:
     # In-game tiredness, 0 fresh .. 1 spent; the game layer sets it before
     # each snap. It takes a little off speed, burst and reactions.
     fatigue: float = 0.0
+    # Kicks with his left foot. On a place kick it decides which side of the
+    # holder the kicker lines up on.
+    left_footed: bool = False
 
     def skill(self, s: Skill) -> float:
         return self.skills.get(s, 50.0)
