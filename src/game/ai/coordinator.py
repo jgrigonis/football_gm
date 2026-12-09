@@ -55,6 +55,10 @@ NO_SUB = 0.25  # weight on a personnel change while hurrying (it costs time)
 # Plays that need room behind the defense.
 DEEP = {"Four Verticals", "Deep Shot", "PA Power", "Fade", "Dagger"}
 SELF_SCOUT_WINDOW = 8  # recent calls the coach remembers
+# How hard a coach leans toward plays worth more on film: a play worth a
+# point a snap more than his usual call here is e ** (weight * Play
+# calling / 100) times as likely.
+QUALITY_WEIGHT = 2.0
 # Share of the AI's snaps whose play has a set motion, or a motion at the
 # snap, drawn up for it (measured in league games): a play that has one uses
 # it more often, so the league's motion shares come out at the plan's rates.
@@ -247,6 +251,20 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
         seen = self.opp_calls.get(bucket)
         return film.offense_edge(bucket, seen, names) if seen else {}
 
+    def _lean_on_strengths(self, s: GameState, weights: dict[str, float]) -> None:
+        """A coordinator knows which of his plays work: lean toward the ones
+        worth more than the rest of what he'd call here (the film table),
+        as far as his Play calling allows."""
+        values = film.play_values(down_bucket(s.down, s.distance))
+        known = {n: values[n] for n in weights if n in values}
+        total = sum(weights[n] for n in known)
+        if not known or total <= 0:
+            return
+        mean = sum(weights[n] * v for n, v in known.items()) / total
+        lean = QUALITY_WEIGHT * self.personality.play_calling / 100
+        for n, v in known.items():
+            weights[n] *= math.exp(lean * (v - mean))
+
     def matchup(self, play: Play) -> float:
         """Hook for attacking a ratings edge (our best receiver against
         their weakest corner). Flat until players have real ratings."""
@@ -286,6 +304,7 @@ class Coordinator(GameManagement, DefensiveCalls, SimpleCoach):
         adapt = self.personality.adaptability / 100.0
         for name, edge in self.film(game.state, list(out)).items():
             out[name] *= math.exp(FILM_WEIGHT * adapt * edge)
+        self._lean_on_strengths(game.state, out)
         if self._keep:
             # A substitution gives the defense time to match.
             kept = {
