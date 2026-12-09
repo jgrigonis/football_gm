@@ -23,6 +23,10 @@ PERSONNEL_PASS_ODDS = {"10": 2.2, "11": 1.3, "12": 0.75, "21": 0.6, "22": 0.35}
 # against what the opponent has shown becomes e ** (weight * adaptability)
 # times as likely. Offense and defense both use it.
 FILM_WEIGHT = 7.0
+FIELD_FRONTS = ("Nickel", "Dime", "4-3", "3-4")
+# Weight of a call from a front that doesn't match the personnel, before
+# film study: a change-up a coach rarely shows without a reason.
+OFF_FRONT = 0.03
 
 
 def down_bucket(down: int, distance: int) -> str:
@@ -118,15 +122,21 @@ class DefensiveCalls:
         # Caught by a no-huddle offense that didn't sub: no time to change.
         locked = getattr(game, "locked_front", "")
         fronts = [locked] if locked else self.fronts_for(s, personnel, p_pass)
+        # The other fronts stay in the call sheet as rare change-ups, so
+        # film study can reach for one when the offense's habits call for
+        # it (dime against a team that only throws out of 11, say).
+        others = []
+        if not locked and fronts != ["Goal Line"]:
+            others = [f for f in FIELD_FRONTS if f not in fronts]
         prevent = (
             self.late(s, 60) or (s.quarter == 2 and s.clock <= 30)
         ) and s.yards_to_goal >= 35
         adapt = self.personality.adaptability / 100
         out = {}
         for call in DEFENSE_CALLS:
-            if call.front not in fronts:
+            if call.front not in fronts and call.front not in others:
                 continue
-            w = 1.0
+            w = 1.0 if call.front in fronts else OFF_FRONT
             cov = COVERAGES[call.coverage]
             blitz = call.pressure != "4-man rush"
             single_high = call.coverage in ("Cover 0", "Cover 1", "Cover 3")

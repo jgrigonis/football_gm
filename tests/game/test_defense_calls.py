@@ -43,9 +43,17 @@ def test_tendencies_shift_the_read_as_far_as_adaptability_allows():
     assert stubborn.predict_pass(game, 0, "11") == base
 
 
-def _fronts(c, state, personnel):
+def _front_shares(c, state, personnel):
     weights = c.defense_weights(_FakeGame(state, personnel), 0, personnel)
-    return {DEFENSE_CALLS_BY_NAME[n].front for n in weights}
+    shares = Counter()
+    for n, w in weights.items():
+        shares[DEFENSE_CALLS_BY_NAME[n].front] += w / sum(weights.values())
+    return shares
+
+
+def _fronts(c, state, personnel):
+    """The fronts the call sheet leans on (others are rare change-ups)."""
+    return {f for f, share in _front_shares(c, state, personnel).items() if share > 0.1}
 
 
 def test_the_front_matches_the_personnel():
@@ -54,6 +62,13 @@ def test_the_front_matches_the_personnel():
     assert _fronts(c, _state(down=3, distance=12), "10") <= {"Dime", "Nickel"}
     assert _fronts(c, _state(), "21") == {"4-3", "3-4"}
     assert _fronts(c, _state(ball_on=99, distance=1), "22") == {"Goal Line"}
+
+
+def test_off_fronts_are_rare_change_ups():
+    shares = _front_shares(Coordinator(1), _state(), "11")
+    assert 0 < 1 - shares["Nickel"] < 0.15
+    goal = _front_shares(Coordinator(1), _state(ball_on=99, distance=1), "22")
+    assert set(goal) == {"Goal Line"}
 
 
 def test_prevent_at_the_end_of_the_half():
