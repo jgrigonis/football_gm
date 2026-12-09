@@ -71,21 +71,21 @@ def test_a_couple_of_snaps_say_little():
 
 
 def test_the_defense_counters_a_play_the_offense_keeps_running():
-    game = _FakeGame(_state(), "11")
-    c = Coordinator(1)
-    base = c.defense_weights(game, 0, "11")
-    game.events = [_snap(1, play="Fade") for _ in range(10)]
-    c.observe(game, 0)
-    after = c.defense_weights(game, 0, "11")
+    def after(play):
+        game = _FakeGame(_state(), "11")
+        c = Coordinator(1)
+        game.events = [_snap(1, play=play) for _ in range(10)]
+        c.observe(game, 0)
+        w = c.defense_weights(game, 0, "11")
+        return {n: v / sum(w.values()) for n, v in w.items()}
+
+    # The same ten passes, with and without the play's name on film.
+    blind, seen = after(""), after("Fade")
     view = film.defense_view()
-    best = max(base, key=lambda n: view[n]["Fade"])
-    worst = min(base, key=lambda n: view[n]["Fade"])
-
-    def share(w, n):
-        return w[n] / sum(w.values())
-
-    assert share(after, best) > 1.5 * share(base, best)
-    assert share(after, worst) < 0.67 * share(base, worst)
+    best = max(blind, key=lambda n: view[n]["Fade"])
+    worst = min(blind, key=lambda n: view[n]["Fade"])
+    assert seen[best] > 1.5 * blind[best]
+    assert seen[worst] < 0.67 * blind[worst]
 
 
 def test_the_offense_counters_a_call_the_defense_keeps_making():

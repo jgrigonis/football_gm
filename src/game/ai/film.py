@@ -95,6 +95,7 @@ def play_against(play, calls: list, reps: int, seed: int = 100) -> list[float]:
             ball_on, down, distance = SITUATIONS[rep % len(SITUATIONS)]
             r = resolvers[(rep + ci) % ROSTERS]
             r.fitness = Fitness(r.rosters, np.random.default_rng([seed, k, ci, rep]))
+            r.recent = ([], [])  # a fresh look: no recognition from earlier reps
             game = _Snap(ball_on, down, distance)
             res = r.resolve(
                 game, OffenseCall(kind, play_name=play.name), DefenseCall(call.name)

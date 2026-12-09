@@ -50,9 +50,9 @@ from src.game.stub import StubResolver
 # it has seen it in the offense's last RECOGNITION_WINDOW snaps (a play of
 # the same kind, RECOGNITION_ALIKE as much), up to RECOGNITION_MAX.
 RECOGNITION_WINDOW = 10
-RECOGNITION_PER_SNAP = 0.03
+RECOGNITION_PER_SNAP = 0.04
 RECOGNITION_ALIKE = 0.3
-RECOGNITION_MAX = 0.15
+RECOGNITION_MAX = 0.3
 
 
 def _family(play) -> str:
