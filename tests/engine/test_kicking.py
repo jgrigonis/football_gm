@@ -82,12 +82,12 @@ def test_a_better_kicker_makes_more():
     strong = identical_lineup(OFFENSE_SLOTS)
     strong.players["K"].skills[Skill.KICK_POWER] = 90
     strong.players["K"].skills[Skill.KICK_ACCURACY] = 90
-    assert make_rate(56, 150, strong) > make_rate(56, 150) + 0.1
+    assert make_rate(58, 300, strong) > make_rate(58, 300) + 0.1
 
 
 def test_the_coach_knows_the_make_curve():
     for d in (30, 45, 58):
-        assert abs(make_rate(d, 150) - field_goal_probability(d)) < 0.1
+        assert abs(make_rate(d, 300) - field_goal_probability(d)) < 0.1
 
 
 def test_some_kicks_are_blocked_and_the_ball_comes_loose():

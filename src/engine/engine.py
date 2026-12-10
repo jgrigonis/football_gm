@@ -87,6 +87,9 @@ PHASE_MAX = 1.6
 PHASE_PBU = 0.45
 PHASE_INT = 0.08
 HANG_PICK_CUT = 0.6
+# A defender on the ball with the receiver also there comes down with it
+# up to CONTEST_PICK of the time (and gets a hand on it up to 0.42).
+CONTEST_PICK = 0.34
 # A receiver who gets to the ball first shields it with his body: a
 # defender SHIELD_MARGIN yards further from it than he is has SHIELD of his
 # usual chance to break it up and SHIELD squared to pick it; the share keeps
@@ -120,7 +123,7 @@ DEPTH_ALLOWANCE = 0.2
 DEPTH_ALLOWANCE_MAX = 3.0
 # Share of his top speed the QB expects a defender to average once he
 # breaks on a throw: with real first steps, nearly all of it.
-BREAK_SHARE = 0.98
+BREAK_SHARE = 0.95
 # Share of a long ball's extra contest (phase_reach) the QB sees coming.
 QB_PHASE_SHARE = 0.5
 SHORT_SCATTER = 0.23  # yards: a throw's scatter before distance adds to it
@@ -1348,7 +1351,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
                 q = 1 - dj / reach_j
                 pick = 1 - HANG_PICK_CUT * min(1.0, max(0.0, hang - 1.0))
                 if in_reach:
-                    p_int, p_def = 0.42 * q * bs * pick, 0.42 * q * bs
+                    p_int, p_def = CONTEST_PICK * q * bs * pick, 0.42 * q * bs
                 else:
                     p_int, p_def = 0.8 * q * bs * pick, 0.2 * q
                     p_def += 0.8 * q * bs * (1 - pick)
