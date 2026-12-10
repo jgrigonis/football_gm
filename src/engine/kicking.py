@@ -482,11 +482,17 @@ class KickPlaySim(PassPlaySim):
                     self.body[i] = Body.RUNNING
 
     def _line_contacts(
-        self, rushers, protectors, hold: float, reach: float = 0.95
+        self,
+        rushers,
+        protectors,
+        hold: float,
+        reach: float = 0.95,
+        floor: float = 0.0,
     ) -> None:
         """A rusher who runs into a protector is held up for a while: longer
-        for a better blocker, shorter for a better shedder. He doesn't get
-        caught by the same man twice."""
+        for a better blocker, shorter for a better shedder, and never less
+        than ``floor`` (a man with his feet set takes time to work off). He
+        doesn't get caught by the same man twice."""
         for r in rushers:
             if r in self.run_blocks or self.body[r] != Body.RUNNING:
                 continue
@@ -503,7 +509,7 @@ class KickPlaySim(PassPlaySim):
                     self.skill(b, Skill.PASS_BLOCKING)
                     - self.skill(r, Skill.BLOCK_SHEDDING)
                 ) / 25 + (self.mass[b] - self.mass[r]) / 250
-                until = self.t + self.rng.exponential(hold * math.exp(edge))
+                until = self.t + floor + self.rng.exponential(hold * math.exp(edge))
                 self.run_blocks[r] = (b, until)
                 if b not in self.run_blocks or self.run_blocks[b][1] < until:
                     self.run_blocks[b] = (r, until)
@@ -645,6 +651,10 @@ class FieldGoalSim(KickPlaySim):
 
     PLAY_NAME = "Field Goal"
     HOLD = 0.5
+    # Protectors set their inside foot and wall off a gap; an interior rusher
+    # needs this long at least to get off one, or the quickest linemen would
+    # be home before the kick clears.
+    HOLD_FLOOR = 0.35
 
     def __init__(
         self,
@@ -743,11 +753,15 @@ class FieldGoalSim(KickPlaySim):
             return
         self._release_blocks()
         if self.phase == "snap":
-            self._line_contacts(self.rushers, self.protectors, self.HOLD)
+            self._line_contacts(
+                self.rushers, self.protectors, self.HOLD, floor=self.HOLD_FLOOR
+            )
             if self.t >= self.kick_t:
                 self._kick()
         elif self.phase == "air":
-            self._line_contacts(self.rushers, self.protectors, self.HOLD)
+            self._line_contacts(
+                self.rushers, self.protectors, self.HOLD, floor=self.HOLD_FLOOR
+            )
             x = self.ball.position(self.t)[0]
             if x < 1.5:
                 r = self._hand_on_it(self.rushers)

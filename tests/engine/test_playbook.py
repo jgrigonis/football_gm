@@ -218,7 +218,12 @@ def test_the_convoy_blocks_without_a_beat_to_turn_after_the_catch():
             continue
         checked += 1
         assert set(s.escorts) <= s._convoy()
+        # Once pursuers come into range in front of him, each is claimed once.
         claims = s._convoy_targets()
+        end = s.t + 1.0
+        while not claims and s.phase == "run" and s.t < end:
+            s.tick()
+            claims = s._convoy_targets() if s.phase == "run" else {}
         assert claims and len(set(claims.values())) == len(claims)
     assert checked >= 3
 

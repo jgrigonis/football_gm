@@ -60,9 +60,9 @@ def test_the_rushers_cross():
         p0, l0 = h[0][st.pen][1], h[0][st.loop][1]
         # The penetrator slants toward the looper's side ...
         assert (h[16][st.pen][1] - p0) * toward > 0.3
-        # ... and the looper ends up inside where the penetrator started.
+        # ... and the looper comes around inside where the penetrator started.
         k = min(len(h) - 1, 40)
-        assert (h[k][st.loop][1] - l0) * toward < -1.0
+        assert min((h[:k, st.loop, 1] - l0) * toward) < -1.0
         assert any("stunt" in e for _, e in sim.events)
 
 

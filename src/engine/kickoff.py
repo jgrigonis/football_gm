@@ -53,6 +53,11 @@ def free_kick_lineup(team_offense: Lineup, team_defense: Lineup) -> Lineup:
     return Lineup({**team_offense.players, **team_defense.players})
 
 
+# Yards from where an onside hop comes down that a hands-team man reads
+# it and goes to meet it.
+HANDS_READ = 7.0
+
+
 class KickoffSim(KickPlaySim):
     """A kickoff, onside kick or safety kick. Build it, call run(), read the
     result."""
@@ -171,9 +176,11 @@ class KickoffSim(KickPlaySim):
                 return here + np.array([0.4, 0.0]), 0.3
             return here, 0.0
         if self.kind == "onside" and self.team[i] == DEFENSE:
-            # The hands team holds its ground and lets the ball come to it.
+            # The hands team holds its ground and lets the ball come to it,
+            # but the men nearest where the hop comes down go up for it.
             bx, by, _ = self.ball.position(self.t)
-            if _dist(here, (bx, by)) > 4.0 and bx < 10.0:
+            near_land = _dist(here, self.ball.land) < HANDS_READ
+            if _dist(here, (bx, by)) > 4.0 and bx < 10.0 and not near_land:
                 return here, 0.3
             return self._chase_ball(i)
         if self.kind == "onside" or self.phase == "muff":

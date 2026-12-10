@@ -27,6 +27,8 @@ from src.game.calls import Outcome, PlayResult
 from src.engine.plays import RunPlay
 
 ENGAGE = 1.15  # yards: a blocker this close to his man has him
+# How fast an even defender works off a run block (meter units a second).
+SHED_DRIFT = 0.15
 # A lineman picks up a defender who comes within CATCH_BLOCK yards of him,
 # unless his own man is within CATCH_OWN.
 CATCH_BLOCK = 0.6
@@ -740,7 +742,7 @@ class RunPlaySim(PassPlaySim):
                 for h, r in self.helpers.items()
             ):
                 block *= 1.3
-            drift = -0.05 + (shed - block) * 0.025
+            drift = SHED_DRIFT + (shed - block) * 0.025
             if self._wrong_way(j):
                 drift -= 0.5  # fighting into the wrong gap: easy to wall off
             if self.carrier >= 0 and _dist(self.pos[j], goal) < 2.0:
