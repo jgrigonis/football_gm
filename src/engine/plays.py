@@ -55,6 +55,8 @@ SIT_ROUTES = {
     "rb_screen",
     "te_screen",
 }
+# Screens: thrown behind the line to a spot the QB knows.
+SCREEN_ROUTES = {"bubble", "tunnel", "rb_screen", "te_screen"}
 # Not a route: the receiver blocks the nearest defender in front of him.
 STALK = "stalk"
 # Coverage-reading adjustments a route can carry. The receiver reads man or

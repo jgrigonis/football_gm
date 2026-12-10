@@ -128,3 +128,40 @@ def test_better_run_blocking_and_vision_gain_more():
     seeing.players["RB"].skills[Skill.VISION] = 90
     blind.players["RB"].skills[Skill.VISION] = 30
     assert ypc2(seeing) > ypc2(blind)
+
+
+def test_a_lineman_comes_off_a_double_team_for_a_blitzer():
+    """A blitzing linebacker shooting a gap gets picked up instead of
+    running free at the mesh."""
+    picked = 0
+    for seed in range(12):
+        s = sim(
+            "Inside Zone", "Nickel Cover 0 overload", seed=seed, mirror=bool(seed % 2)
+        )
+        assert s.blitzers
+        s.event("Snap")
+        while s.phase != "dead" and s.t < 1.2:
+            s.tick()
+        picked += any(j in s.blitzers for j in s.assign.values()) or any(
+            j in s.blitzers for j in s.engaged
+        )
+    assert picked >= 9
+
+
+def test_runs_against_the_all_out_blitz_still_gain_some():
+    rng = np.random.default_rng(4)
+    yards = [
+        RunPlaySim(
+            RUN_PLAYS_BY_NAME["Inside Zone"],
+            DEFENSE_CALLS_BY_NAME["Nickel Cover 0 overload"],
+            OFFENSE,
+            DEFENSE,
+            25,
+            rng,
+            mirror=bool(k % 2),
+        )
+        .run()[0]
+        .yards
+        for k in range(120)
+    ]
+    assert np.mean(yards) > 2.5

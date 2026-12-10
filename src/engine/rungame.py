@@ -132,6 +132,7 @@ class RunPlaySim(PassPlaySim):
         front = FRONTS[self.call.front]
         rushers = set(self.setup.rushers)
         self.attackers: set[int] = set()
+        self.blitzers: set[int] = set()  # attackers off the line: a blitz
         self.fillers: set[int] = set()
         self.secondary: set[int] = set()
         self.read_at: dict[int, float] = {}
@@ -143,6 +144,8 @@ class RunPlaySim(PassPlaySim):
             delay = self.reaction(i)
             if slot in front.linemen or slot in rushers:
                 self.attackers.add(i)
+                if slot not in front.linemen:
+                    self.blitzers.add(i)
                 self.read_at[i] = delay
             elif slot in front.linebackers or (x < 6.5 and abs(y) < 6.5):
                 self.fillers.add(i)
@@ -427,13 +430,21 @@ class RunPlaySim(PassPlaySim):
     def _decide_helper(self, h: int) -> tuple[np.ndarray, float]:
         r = self.helpers[h]
         here = self.pos[h]
-        # Climb to a linebacker who comes into the double team.
-        for j in self.fillers:
+        # Climb to a linebacker who comes into the double team, or come off
+        # it at once for a blitzer shooting a gap next to him: a man coming
+        # free at the mesh is the first thing the line has to stop.
+        for j in (*self.fillers, *self.blitzers):
             if j in self.engaged or self.body[j] != Body.RUNNING:
                 continue
             if any(v == j for v in self.assign.values()):
                 continue
             near = _dist(self.pos[j], here) < 3.5
+            if j in self.blitzers:
+                if near and self.t > self.reaction(h):
+                    del self.helpers[h]
+                    self.assign[h] = j
+                    return self._decide_run_blocker(h)
+                continue
             if (near and self.t > 0.3) or (self.t > 0.8 and self.pos[j][0] > 1.5):
                 del self.helpers[h]
                 self.assign[h] = j
@@ -764,6 +775,9 @@ class RunPlaySim(PassPlaySim):
                 step *= limit / n
             self.vel[b] = step / DT
             self.pos[b] += step
+
+    def _convoy(self) -> set[int]:
+        return set()  # a run play's blockers have assignments of their own
 
     def _may_block(self, i: int) -> bool:
         # Players with a block of their own to make leave the others alone.

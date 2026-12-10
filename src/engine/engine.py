@@ -29,7 +29,7 @@ from src.engine.concepts import Concepts
 from src.engine.mistakes import Mistakes
 from src.engine.motionsim import PreSnapMotion
 from src.engine.stunts import Stunts
-from src.engine.plays import ROUTES, SIT_ROUTES, STALK, PassPlay
+from src.engine.plays import ROUTES, SCREEN_ROUTES, SIT_ROUTES, STALK, PassPlay
 from src.engine.replay import Body, Frame, Replay, player_rows
 from src.game.calls import Outcome, PlayResult
 
@@ -87,11 +87,13 @@ PHASE_MAX = 1.6
 PHASE_PBU = 0.45
 PHASE_INT = 0.08
 HANG_PICK_CUT = 0.6
-# A receiver who gets to the ball first (by SHIELD_MARGIN yards or more)
-# shields it with his body: a defender behind him has this share of his
-# usual chance at it.
+# A receiver who gets to the ball first shields it with his body: a
+# defender SHIELD_MARGIN yards further from it than he is has SHIELD of his
+# usual chance to break it up and SHIELD squared to pick it; the share keeps
+# shrinking with more position, down to SHIELD_MAX margins' worth.
 SHIELD = 0.5
 SHIELD_MARGIN = 0.5
+SHIELD_MAX = 1.5
 # The QB's clock (seconds): this long after the concept's last downfield
 # read opens he stops working the progression and takes the best he has,
 # into a window as tight as CLOCK_BAR yards; CLOCK_GRACE later he throws it
@@ -747,6 +749,10 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
         # Teammates of the carrier block a pursuer in front of him: one they
         # can get to, nearest his path. A man chasing from behind is left
         # alone; a block there is a block in the back.
+        if i in self._convoy():
+            j = self._convoy_targets().get(i)
+            if j is not None:
+                return self.pos[j] + _unit(self.pos[c] - self.pos[j]) * 0.8, 1.0
         d_c = 1.0 if self.team[c] == OFFENSE else -1.0
         best = None
         for j in self.opponents(i):
@@ -1122,6 +1128,8 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
             # Throwing with anticipation: a QB who knows the route puts it
             # where the receiver is going, not only where he was seen.
             w = 0.1 + 0.006 * self.skill(self.qb, Skill.AWARENESS)
+            if self.play.routes.get(self.slots[r]) in SCREEN_ROUTES:
+                w = 1.0  # a designed throw behind the line: he knows the spot
             rp = w * self.pos[r] + (1 - w) * rp
             rv = w * self.vel[r] + (1 - w) * rv
         settling = (
@@ -1324,10 +1332,14 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
                 else:
                     p_int, p_def = 0.8 * q * bs * pick, 0.2 * q
                     p_def += 0.8 * q * bs * (1 - pick)
-            if in_reach and d_r + SHIELD_MARGIN < dj:
+            lead = dj - d_r
+            if in_reach and lead > 0:
                 # The receiver got there first, his body between the
-                # defender and the ball: he plays through the man.
-                p_int, p_def = p_int * SHIELD, p_def * SHIELD
+                # defender and the ball: the defender plays through him,
+                # the more so the more position the receiver has. He can
+                # still get a hand in; coming down with it is harder.
+                k = min(lead / SHIELD_MARGIN, SHIELD_MAX)
+                p_int, p_def = p_int * SHIELD ** (2 * k), p_def * SHIELD**k
             roll = self.rng.random()
             if roll < p_int:
                 self.event(f"Intercepted by {self.slots[j]}")
@@ -1412,16 +1424,21 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
         a moment. It takes him a beat after the catch to turn into a
         blocker; until then the men around him are still covering."""
         c = self.carrier
-        if self.t < getattr(self, "run_started", -9.0) + BLOCK_TURN:
-            return
+        turned = self.t >= getattr(self, "run_started", -9.0) + BLOCK_TURN
+        convoy = self._convoy()
         for i in self.teammates(c):
             if i == c or i in self.run_blocks or not self._may_block(i):
+                continue
+            # The screen's convoy and the stalk blockers were blocking all
+            # along: no beat to turn, and they sustain like it.
+            if not turned and i not in convoy:
                 continue
             for j in self.opponents(c):
                 if not self._may_block(j):
                     continue
                 if _dist(self.pos[i], self.pos[j]) < 0.95:
-                    until = self.t + self.rng.uniform(0.4, 1.3)
+                    span = (1.0, 2.2) if i in convoy else (0.4, 1.3)
+                    until = self.t + self.rng.uniform(*span)
                     self.run_blocks[i] = (j, until)
                     self.run_blocks[j] = (i, until)
                     self.body[i] = self.body[j] = Body.ENGAGED
@@ -1429,6 +1446,46 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
 
     def _may_block(self, i: int) -> bool:
         return self.body[i] == Body.RUNNING
+
+    def _convoy(self) -> set[int]:
+        """Blockers the play sent out in front of the catch: a screen's
+        linemen and the stalk blockers."""
+        if self.carrier < 0 or self.team[self.carrier] != OFFENSE:
+            return set()
+        return set(getattr(self, "escorts", ())) | set(getattr(self, "stalkers", ()))
+
+    def _convoy_targets(self) -> dict[int, int]:
+        """Who each convoy blocker takes after the catch: the pursuers in
+        front of the carrier, nearest first, one blocker each, so two of
+        them don't wall off the same man while another runs free."""
+        if getattr(self, "_convoy_at", None) == self.t:
+            return self._convoy_cache
+        c = self.carrier
+        free = [
+            j
+            for j in self.opponents(c)
+            if self.body[j] == Body.RUNNING
+            and j not in self.run_blocks
+            and _dist(self.pos[j], self.pos[c]) < 12
+            and self.pos[j][0] - self.pos[c][0] > -0.5
+        ]
+        pairs = sorted(
+            (
+                _dist(self.pos[j], self.pos[c])
+                + BLOCK_REACH_WEIGHT * _dist(self.pos[j], self.pos[i]),
+                i,
+                j,
+            )
+            for i in self._convoy()
+            if i != c and i not in self.run_blocks and self.body[i] == Body.RUNNING
+            for j in free
+        )
+        claim: dict[int, int] = {}
+        for _, i, j in pairs:
+            if i not in claim and j not in claim.values():
+                claim[i] = j
+        self._convoy_at, self._convoy_cache = self.t, claim
+        return claim
 
     def _tackles(self) -> None:
         c = self.carrier
