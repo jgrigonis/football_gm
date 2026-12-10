@@ -110,10 +110,11 @@ def test_the_offense_passes_more_against_a_call_built_to_stop_the_run():
     game = _FakeGame(_state(possession=0))
     c = Coordinator(1, personality=Personality(adaptability=90))
     base = c.pass_rate(game, 0)
-    game.events = [_snap(0, call="Nickel Cover 0 overload") for _ in range(10)]
+    game.events = [_snap(0, call="Base Cover 1 Mike blitz") for _ in range(10)]
     c.observe(game, 0)
-    # Cover 0 stops runs cold on film and gives up big plays to the right
-    # passes, so a defense that keeps calling it sees more passes.
+    # The Mike blitz from base stuffs runs on film and gives up big plays
+    # to the right passes, so a defense that keeps calling it sees more
+    # passes.
     assert c.pass_rate(game, 0) > base + 0.05
     stubborn = Coordinator(1, personality=Personality(adaptability=0))
     before = stubborn.pass_rate(_FakeGame(_state(possession=0)), 0)

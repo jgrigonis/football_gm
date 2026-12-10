@@ -13,6 +13,8 @@ asks for it, so a plain dropback runs exactly as before.
   instead of running a route.
 """
 
+from itertools import permutations
+
 import numpy as np
 
 from src.engine.defense import FRONTS
@@ -21,11 +23,20 @@ from src.engine.plays import STALK
 from src.engine.players import Skill
 from src.engine.replay import Body
 
+# Seconds after a screen's timing its convoy has to be out in front.
+CONVOY_LEAD = 0.8
+# Seconds past a screen's timing the QB will wait for its convoy to set.
+SCREEN_WAIT = 0.5
+
 FAKE_TIME = 0.6  # seconds the QB and back spend selling the handoff
 
 # Seconds a linebacker (or a box safety) sells out to a play fake beyond his
 # reaction time, before an awareness penalty.
 PA_BITE = 0.15
+
+
+def _dist(a: np.ndarray, b: np.ndarray) -> float:
+    return float(np.hypot(a[0] - b[0], a[1] - b[1]))
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
@@ -187,11 +198,28 @@ class Concepts:
         side = 1.0 if catch[1] >= 0 else -1.0
         # Out in front of the catch, a convoy wider than the man it leads.
         offsets = [(3.5, -2.5), (3.5, 2.5), (6.5, 0.0), (5.5, -5.0), (5.5, 5.0)]
-        linemen = sorted(
-            (self.index[s] for s in OL), key=lambda b: -self.pos[b][1] * side
+        linemen = [self.index[s] for s in OL]
+        # A screen thrown wide sets its convoy up inside the catch, where
+        # the line can get to by the time the ball's there, and the catch
+        # turns up through it.
+        anchor = catch.copy()
+        nearest = min(linemen, key=lambda b: abs(self.pos[b][1] - catch[1]))
+        gap = abs(catch[1] - self.pos[nearest][1]) - 2.5
+        spare = self._convoy_reach(nearest)
+        if gap > spare:
+            anchor[1] -= side * min(gap - spare, max(0.0, abs(catch[1]) - 3.0))
+        spots = [anchor + np.array([dx, dy * side]) for dx, dy in offsets]
+        # Each lineman takes the spot that gets the convoy set soonest: the
+        # longest trip any of them has to make, then the total.
+        trips = min(
+            permutations(range(len(spots)), len(linemen)),
+            key=lambda ks: (
+                max(_dist(self.pos[b], spots[k]) for b, k in zip(linemen, ks)),
+                sum(_dist(self.pos[b], spots[k]) for b, k in zip(linemen, ks)),
+            ),
         )
-        for b, (dx, dy) in zip(linemen, offsets):
-            self.escorts[b] = catch + np.array([dx, dy * side])
+        for b, k in zip(linemen, trips):
+            self.escorts[b] = spots[k]
         for r, b in list(self.engaged.items()):
             if b in self.escorts:
                 del self.engaged[r]
@@ -204,13 +232,51 @@ class Concepts:
             self.helpers.pop(b, None)
         self.event("Screen: the line releases")
 
+    def _convoy_reach(self, b: int) -> float:
+        """Yards lineman ``b`` covers from a standstill between the
+        release and a beat after the screen's timing."""
+        t = self.screen_read + CONVOY_LEAD - self.screen_release
+        v, a = self.top_speed[b], self.accel[b]
+        if t <= v / a:
+            return 0.5 * a * t * t
+        return v * t - v * v / (2 * a)
+
+    def _rush_near(self, yards: float) -> bool:
+        qb = self.pos[self.qb]
+        return any(
+            self.body[j] == Body.RUNNING and _dist(self.pos[j], qb) < yards
+            for j in self.rushers
+        )
+
+    def _convoy_set(self) -> bool:
+        """Most of the screen's linemen are out at their spots or have
+        picked someone up on the way."""
+        set_ = sum(
+            1
+            for b, spot in self.escorts.items()
+            if b in self.run_blocks or _dist(self.pos[b], spot) < 2.5
+        )
+        return set_ >= len(self.escorts) - 1
+
     def _screen_decision(self) -> bool:
         """Throw the screen when it's there; True once the QB has decided."""
         s = self.screen
-        if s is None or self.t < self.screen_read:
+        if s is None:
             return False
+        if self.t < self.screen_read:
+            # The screen is the read, blitz or not: he sells the dropback
+            # until it's set, unless a rusher is about to hit him, and then
+            # he gets it out to the screen man early.
+            if self.t >= self.screen_release and self._pressure_time() < 0.3:
+                self._decide_throw(s)
+            return True
+        # Wait a beat for the convoy to get out in front, unless the rush
+        # is on him.
+        late = self.t >= self.screen_read + SCREEN_WAIT
+        if not late and not self._convoy_set() and not self._rush_near(5.0):
+            return True
         if self._cushion(s) >= -2.0:
             self._decide_throw(s)
-        elif self.t > self.screen_read + 0.5:
+        elif self.t > self.screen_read + SCREEN_WAIT + 0.5:
             self._throw_away()
         return True

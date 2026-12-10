@@ -55,6 +55,8 @@ SIT_ROUTES = {
     "rb_screen",
     "te_screen",
 }
+# Screens: thrown behind the line to a spot the QB knows.
+SCREEN_ROUTES = {"bubble", "tunnel", "rb_screen", "te_screen"}
 # Not a route: the receiver blocks the nearest defender in front of him.
 STALK = "stalk"
 # Coverage-reading adjustments a route can carry. The receiver reads man or
@@ -305,7 +307,7 @@ PASS_PLAYS = [
         DOUBLES,
         "screen",
         {"Z": "tunnel", "Y": STALK, "X": "go", "H": "seam", "RB": "checkdown"},
-        [("Z", 0.55), ("RB", 1.8)],
+        [("Z", 1.0), ("RB", 1.8)],
         screen="Z",
         drop_depth=6.0,
     ),

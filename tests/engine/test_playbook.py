@@ -171,3 +171,73 @@ def test_full_games_record_every_snap_from_scrimmage():
         for e in g.events:
             if getattr(e, "play_type", None) in ("run", "pass", "kneel", "spike"):
                 assert e.replay is not None, e
+
+
+def test_the_screen_convoy_takes_the_spots_nearest_each_lineman():
+    s = sim("RB Screen")
+    s.run()
+    # The left tackle doesn't cross the formation to the far end of it.
+    side = 1.0 if s.route_points[s.screen][-1][1] >= 0 else -1.0
+    ys = {s.slots[b]: spot[1] * side for b, spot in s.escorts.items()}
+    assert ys["LT" if side < 0 else "RT"] > min(ys.values())
+    far = "RT" if side < 0 else "LT"
+    assert ys[far] < max(ys.values())
+
+
+def test_a_screen_waits_for_its_timing_against_the_blitz():
+    """The screen is the read: an all-out blitz doesn't make the QB throw
+    it before the line has released."""
+    for seed in range(6):
+        s = sim("RB Screen", "Nickel Cover 0 overload", seed=seed)
+        _, replay = s.run()
+        events = list(replay.events)
+        release = next(t for t, e in events if e == "Screen: the line releases")
+        thrown = [t for t, e in events if e.startswith("Pass to")]
+        assert not thrown or thrown[0] >= release
+
+
+def test_screens_are_caught_more_often_than_not():
+    caught = 0
+    for seed in range(30):
+        s = sim("RB Screen", seed=seed, mirror=bool(seed % 2))
+        result, _ = s.run()
+        caught += result.outcome == Outcome.PASS_COMPLETE
+    assert caught >= 21
+
+
+def test_the_convoy_blocks_without_a_beat_to_turn_after_the_catch():
+    """A screen's linemen were blocking all along: they pick up pursuers as
+    soon as the screen man has it, and no two take the same man."""
+    checked = 0
+    for seed in range(6):
+        s = sim("RB Screen", seed=seed)
+        s.event("Snap")
+        while s.phase not in ("run", "dead"):
+            s.tick()
+        if s.phase != "run" or s.carrier != s.screen:
+            continue
+        checked += 1
+        assert set(s.escorts) <= s._convoy()
+        claims = s._convoy_targets()
+        assert claims and len(set(claims.values())) == len(claims)
+    assert checked >= 3
+
+
+def test_a_trailing_man_defender_rarely_picks_a_seam_with_no_help():
+    """Against Cover 0 the ball goes to the receiver's body; the man on
+    his hip breaks some up but seldom comes down with one."""
+    picks = throws = 0
+    for seed in range(120):
+        s = sim(
+            "Four Verticals",
+            "Nickel Cover 0 overload",
+            seed=seed,
+            mirror=bool(seed % 2),
+        )
+        result, _ = s.run()
+        if result.outcome in (Outcome.SACK, Outcome.FUMBLE_LOST):
+            continue
+        throws += 1
+        picks += result.outcome == Outcome.INTERCEPTION
+    assert throws >= 60
+    assert picks / throws < 0.1
