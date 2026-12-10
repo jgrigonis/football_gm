@@ -1089,10 +1089,14 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
                 bar = min(bar, CLOCK_BAR)
             if best[0] >= bar:
                 self._decide_throw(best[1])
-            elif imminent or self.t > clock + CLOCK_GRACE or (
-                self.under_pressure
-                and self.rng.random()
-                < (0.008 + 0.0002 * self.skill(qb, Skill.COMPOSURE))
+            elif (
+                imminent
+                or self.t > clock + CLOCK_GRACE
+                or (
+                    self.under_pressure
+                    and self.rng.random()
+                    < (0.008 + 0.0002 * self.skill(qb, Skill.COMPOSURE))
+                )
             ):
                 self._throw_away()
 
