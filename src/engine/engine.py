@@ -38,7 +38,7 @@ SIDELINE = 53.33 / 2
 RADIUS = 0.42  # body radius in yards
 MAX_PLAY_TIME = 14.0
 GRAVITY = 10.7  # yards / s^2
-TACKLE_REACH = 1.15
+TACKLE_REACH = 1.05
 # A tackle try by a defender held up by a downfield block, relative to a
 # free one: he sheds the block to make it.
 BLOCKED_TACKLE = 0.5
@@ -108,10 +108,19 @@ CLOCK_BAR = -1.0
 THROW_BAR = -0.4
 # Yards of window he needs to get it off with a rusher on him.
 PRESSURE_BAR = -0.1
+# Seconds out a free rusher has to be before the QB is about to be hit.
+IMMINENT = 0.35
+# Seconds out a free rusher the QB sees is when he starts throwing hot.
+HOT_SEEN = 0.8
+# How fast an even rusher wins against his blocker (meter units a second).
+RUSH_DRIFT = 0.1
 # Yards of window the QB gives up per yard of depth past 5 (and at most):
 # a catch deep is worth a tighter window.
 DEPTH_ALLOWANCE = 0.2
 DEPTH_ALLOWANCE_MAX = 3.0
+# Share of his top speed the QB expects a defender to average once he
+# breaks on a throw: with real first steps, nearly all of it.
+BREAK_SHARE = 0.98
 # Share of a long ball's extra contest (phase_reach) the QB sees coming.
 QB_PHASE_SHARE = 0.5
 SHORT_SCATTER = 0.23  # yards: a throw's scatter before distance adds to it
@@ -930,7 +939,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
                 block *= 1.3
             # A bull rush: weight tells, as it does at the point of attack.
             rush += 0.04 * (self.mass[r] - self.mass[b])
-            drift = 0.5 + (rush - block) * 0.012
+            drift = RUSH_DRIFT + (rush - block) * 0.012
             m = self.meter[r] + drift * DT + 0.45 * math.sqrt(DT) * self.rng.normal()
             m = max(m, -1.0)
             self.meter[r] = m
@@ -1015,13 +1024,16 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
             return
         if self._screen_decision():
             return
+        pressure = self._pressure_time()
+        if not self.hot and pressure < HOT_SEEN and self.t > 0.3:
+            # A man he sees coming free: he goes to his hot read.
+            self.hot = True
         hurry = 0.55 if self.hot else 1.0
         # A look he has seen lately: he knows where he's going sooner.
         seen = self.t + self.read_ahead
         first = min((rt for _, rt in self.reads), default=0.7)
         if seen < min(0.7, first) * hurry:
             return
-        pressure = self._pressure_time()
         self.under_pressure = pressure < 0.6 or self.hot
         reads = self.reads
         available = [(slot, rt) for slot, rt in reads if seen >= rt * hurry]
@@ -1064,9 +1076,17 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
             bar = PRESSURE_BAR if self.under_pressure else -0.6
             if self.t > clock:
                 bar = CLOCK_BAR  # time's up: he'll fit it into a tighter window
+            # About to be hit: he gets rid of it, to the best he has if it's
+            # anywhere near open, or out of bounds. Composure decides how
+            # often he sees it coming in time.
+            imminent = pressure < IMMINENT and self.rng.random() < (
+                0.25 + 0.006 * self.skill(qb, Skill.COMPOSURE)
+            )
+            if imminent:
+                bar = min(bar, CLOCK_BAR)
             if best[0] >= bar:
                 self._decide_throw(best[1])
-            elif self.t > clock + CLOCK_GRACE or (
+            elif imminent or self.t > clock + CLOCK_GRACE or (
                 self.under_pressure
                 and self.rng.random()
                 < (0.008 + 0.0002 * self.skill(qb, Skill.COMPOSURE))
@@ -1189,7 +1209,7 @@ class PassPlaySim(Concepts, RouteReads, Mistakes, Stunts, PreSnapMotion):
             # breaks straight for the spot once he reads the throw.
             ahead = dp + dv * arrive
             follow = _dist(ahead, aim) - self.top_speed[j] * window * 0.5
-            breaks = _dist(dp, aim) - self.top_speed[j] * window * 0.85
+            breaks = _dist(dp, aim) - self.top_speed[j] * window * BREAK_SHARE
             best = min(best, min(follow, breaks) - self.players[j].reach - extra)
             if j in self.rushers:
                 continue

@@ -80,8 +80,11 @@ class Player:
     def skill(self, s: Skill) -> float:
         return self.skills.get(s, 50.0)
 
-    # Physics derived from skills and body. Heavier players reach top speed
-    # more slowly and top out lower, at the same Speed rating.
+    # Physics derived from skills and body. Heavier players top out lower at
+    # the same Speed rating; the first steps are about the same for anyone
+    # with the same Acceleration (10-yard splits near the combine's: about
+    # 1.53 s for receivers and corners, 1.63 linebackers, 1.75 defensive
+    # line, 1.85 offensive line).
     @property
     def mass_factor(self) -> float:
         return (210.0 / self.weight) ** 0.5
@@ -95,7 +98,7 @@ class Player:
     @property
     def acceleration(self) -> float:
         """Yards per second squared."""
-        fresh = (4.0 + 0.06 * self.skill(Skill.ACCELERATION)) * self.mass_factor
+        fresh = 7.0 + 0.06 * self.skill(Skill.ACCELERATION)
         return fresh * (1.0 - 0.15 * self.fatigue)
 
     @property
