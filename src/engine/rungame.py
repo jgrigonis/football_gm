@@ -144,8 +144,8 @@ class RunPlaySim(PassPlaySim):
             delay = self.reaction(i)
             if slot in front.linemen or slot in rushers:
                 self.attackers.add(i)
-                if slot not in front.linemen:
-                    self.blitzers.add(i)
+                if slot not in front.linemen and x >= 2.5:
+                    self.blitzers.add(i)  # off the ball: an edge rusher isn't
                 self.read_at[i] = delay
             elif slot in front.linebackers or (x < 6.5 and abs(y) < 6.5):
                 self.fillers.add(i)
