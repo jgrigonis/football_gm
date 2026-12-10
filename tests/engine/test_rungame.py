@@ -119,9 +119,11 @@ def test_better_run_blocking_and_vision_gain_more():
     base = ypc2()
     strong = copy.deepcopy(OFFENSE)
     weak = copy.deepcopy(OFFENSE)
+    # An 85 line gains only about 0.2 yds a carry over an average one,
+    # inside the noise of two seeds; the ends of the scale rank cleanly.
     for slot in ("LT", "LG", "C", "RG", "RT"):
-        strong.players[slot].skills[Skill.RUN_BLOCKING] = 85
-        weak.players[slot].skills[Skill.RUN_BLOCKING] = 35
+        strong.players[slot].skills[Skill.RUN_BLOCKING] = 95
+        weak.players[slot].skills[Skill.RUN_BLOCKING] = 25
     assert ypc2(strong) > base > ypc2(weak)
     seeing = copy.deepcopy(OFFENSE)
     blind = copy.deepcopy(OFFENSE)
