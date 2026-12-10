@@ -307,7 +307,7 @@ PASS_PLAYS = [
         DOUBLES,
         "screen",
         {"Z": "tunnel", "Y": STALK, "X": "go", "H": "seam", "RB": "checkdown"},
-        [("Z", 0.55), ("RB", 1.8)],
+        [("Z", 1.0), ("RB", 1.8)],
         screen="Z",
         drop_depth=6.0,
     ),
